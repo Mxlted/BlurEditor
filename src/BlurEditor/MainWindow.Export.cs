@@ -171,7 +171,8 @@ public partial class MainWindow
         VideoEditor.IsEnabled = enabled;
         OpenButton.IsEnabled = enabled;
         RecentButton.IsEnabled = enabled;
-        ExportButton.IsEnabled = enabled && _session.HasVideo && _nvencStatus?.Available == true;
+        ExportMenuButton.IsEnabled = enabled;
+        ExportButton.IsEnabled = enabled && _session.HasVideo && _nvencStatus?.Available == true && _session.HasEnabledRegions;
         MaskList.IsEnabled = enabled;
         Inspector.IsEnabled = enabled;
         Timeline.IsEnabled = enabled;

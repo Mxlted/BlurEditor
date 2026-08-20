@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -181,6 +182,13 @@ public partial class MainWindow : Window
 
     private async Task OpenVideoAsync(string path)
     {
+        // Open/Recent are disabled during an export, but drag & drop is not: loading another video mid-export
+        // would clear the masks and re-point the progress callback at a different duration.
+        if (_exportCancellation is not null)
+        {
+            StatusText.Text = "Finish or cancel the export before opening another video";
+            return;
+        }
         if (_ffmpeg is null)
         {
             ShowError("FFmpeg is required", "Install FFmpeg and ffprobe or configure their folder in Settings.", string.Empty);
@@ -323,6 +331,12 @@ public partial class MainWindow : Window
         var modifiers = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
 
+        // Alt combinations belong to Windows (Alt+Space opens the system menu, Alt+F4 closes) — never to editing.
+        if (modifiers.HasFlag(ModifierKeys.Alt)) return;
+        // A focused check box or segmented radio owns Space (toggle) and the arrows (group navigation).
+        if (Keyboard.FocusedElement is ToggleButton && modifiers == ModifierKeys.None &&
+            key is Key.Space or Key.Left or Key.Right or Key.Up or Key.Down) return;
+
         if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.E) { _ = QuickExportAsync(); e.Handled = true; return; }
         if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Z) { Redo(); e.Handled = true; return; }
         if (modifiers == ModifierKeys.Control && key == Key.O) { Open_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
@@ -356,18 +370,20 @@ public partial class MainWindow : Window
         var seekAmount = modifiers.HasFlag(ModifierKeys.Control)
             ? TimeSpan.FromSeconds(1 / Math.Max(1, _session.Video?.FrameRate ?? 30))
             : modifiers.HasFlag(ModifierKeys.Shift) ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(1);
+        // Seeking accepts Shift (5 s) and Ctrl (one frame); every other shortcut below is unmodified only.
+        var plain = modifiers == ModifierKeys.None;
         switch (key)
         {
-            case Key.Space: TogglePlayback(); e.Handled = true; break;
+            case Key.Space when plain: TogglePlayback(); e.Handled = true; break;
             case Key.Left: SeekBy(-seekAmount); e.Handled = true; break;
             case Key.Right: SeekBy(seekAmount); e.Handled = true; break;
-            case Key.Home: SeekTo(TimeSpan.Zero); e.Handled = true; break;
-            case Key.End: SeekTo(_session.Video!.Duration); e.Handled = true; break;
-            case Key.Delete or Key.Back: DeleteSelectedMask(); e.Handled = true; break;
-            case Key.Escape: _session.SelectedRegion = null; e.Handled = true; break;
-            case Key.B: VideoEditor.Focus(); StatusText.Text = "Blur tool active — drag on the video"; e.Handled = true; break;
-            case Key.I: SetSelectedStart(); e.Handled = true; break;
-            case Key.O: SetSelectedEnd(); e.Handled = true; break;
+            case Key.Home when plain: SeekTo(TimeSpan.Zero); e.Handled = true; break;
+            case Key.End when plain: SeekTo(_session.Video!.Duration); e.Handled = true; break;
+            case Key.Delete or Key.Back when plain: DeleteSelectedMask(); e.Handled = true; break;
+            case Key.Escape when plain: _session.SelectedRegion = null; e.Handled = true; break;
+            case Key.B when plain: VideoEditor.Focus(); StatusText.Text = "Blur tool active — drag on the video"; e.Handled = true; break;
+            case Key.I when plain: SetSelectedStart(); e.Handled = true; break;
+            case Key.O when plain: SetSelectedEnd(); e.Handled = true; break;
             case Key.Tab when modifiers == ModifierKeys.Shift && CanCycleMasksWithTab: SelectPreviousMask(); e.Handled = true; break;
             case Key.Tab when modifiers == ModifierKeys.None && CanCycleMasksWithTab: SelectNextMask(); e.Handled = true; break;
         }

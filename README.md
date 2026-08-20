@@ -119,7 +119,7 @@ Copy the desired FFmpeg executables to `publish\...\tools\ffmpeg` if they were n
 | `Ctrl+Shift+Arrows` | Nudge the selected mask by one source pixel (one undo entry per press) |
 | `Tab` / `Shift+Tab` | Cycle through masks — only while keyboard focus is on the video stage or the mask list; elsewhere `Tab` moves focus normally |
 
-Editing shortcuts do not fire while a text or combo field has focus.
+Editing shortcuts do not fire while a text or combo field has focus, and a focused check box or style segment keeps `Space` and the arrow keys for itself. `Alt` combinations are always left to Windows.
 
 ## Architecture
 

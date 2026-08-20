@@ -65,4 +65,4 @@ Masks are stored in **display orientation**. `VideoMetadata.DisplayPixelWidth/He
 
 ### Keyboard shortcuts
 
-Handled centrally in `MainWindow.xaml.cs` `Window_PreviewKeyDown`; editing shortcuts are suppressed while a `TextBox`/`ComboBox` has focus. `Tab`/`Shift+Tab` cycle masks only when keyboard focus is inside `VideoMaskEditor` or `MaskList` (`CanCycleMasksWithTab`). `F2` focuses the inspector name box; `Ctrl+Shift+Arrow` nudges by one source pixel. The full table lives in README.md — update both when adding one.
+Handled centrally in `MainWindow.xaml.cs` `Window_PreviewKeyDown`; editing shortcuts are suppressed while a `TextBox`/`ComboBox` has focus, `Alt` chords are always passed through to Windows, and a focused `ToggleButton` (the enable check box, the style segments) keeps unmodified `Space`/arrows. `Tab`/`Shift+Tab` cycle masks only when keyboard focus is inside `VideoMaskEditor` or `MaskList` (`CanCycleMasksWithTab`). `F2` focuses the inspector name box; `Ctrl+Shift+Arrow` nudges by one source pixel. The full table lives in README.md — update both when adding one.

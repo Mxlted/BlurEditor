@@ -25,7 +25,9 @@ var tests = new (string Name, Action Run)[]
     ("pixelate tiny region clamps to at least 2px", PixelateTinyRegionClamps),
     ("clone with new id gets new id and copy name", CloneWithNewIdCopies),
     ("fingerprint changes when style or name changes", FingerprintTracksStyleAndName),
-    ("clone preserves id", ClonePreservesId)
+    ("clone preserves id", ClonePreservesId),
+    ("bare timecode numbers are seconds not days", BareTimecodeIsSeconds),
+    ("full timecodes still parse", FullTimecodeParses)
 };
 
 var failures = new List<string>();
@@ -251,6 +253,25 @@ static void ClonePreservesId()
     Equal(region.Id, clone.Id);
     Equal(region.Name, clone.Name);
     Equal(region.Style, clone.Style);
+}
+
+static void BareTimecodeIsSeconds()
+{
+    True(Timecode.TryParse("5", out var five));
+    Equal(TimeSpan.FromSeconds(5), five);
+    True(Timecode.TryParse(" 3.25 ", out var fraction));
+    Equal(TimeSpan.FromSeconds(3.25), fraction);
+    False(Timecode.TryParse("later", out _));
+    False(Timecode.TryParse("-2", out _));
+}
+
+static void FullTimecodeParses()
+{
+    True(Timecode.TryParse("00:00:03.200", out var parsed));
+    Equal(TimeSpan.FromMilliseconds(3200), parsed);
+    Equal("00:00:03.200", Timecode.Format(parsed));
+    True(Timecode.TryParse("01:02:03", out var hours));
+    Equal(new TimeSpan(1, 2, 3), hours);
 }
 
 static VideoMetadata Metadata(int width = 1920, int height = 1080) => new()

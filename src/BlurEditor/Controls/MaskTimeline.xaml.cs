@@ -56,6 +56,9 @@ public sealed partial class MaskTimeline : UserControl
         InitializeComponent();
         SizeChanged += (_, _) => Redraw();
         Loaded += (_, _) => Redraw();
+        // The scrollbar appearing or disappearing changes the usable track width; redraw only then, never on
+        // a plain scroll, so this cannot turn into a layout loop.
+        LaneScroller.ScrollChanged += (_, args) => { if (args.ViewportWidthChange != 0) Redraw(); };
     }
 
     public IEnumerable<BlurRegion>? Regions
@@ -128,7 +131,21 @@ public sealed partial class MaskTimeline : UserControl
 
     // ---------------------------------------------------------------- geometry helpers
 
-    private double TrackWidth => Math.Max(1, Root.ActualWidth);
+    /// <summary>
+    /// Width of the time track. Once the lane scroller shows a vertical scrollbar (more than five masks) its
+    /// viewport is narrower than the control, so the ruler, the lanes and the playhead all have to shrink with
+    /// it — otherwise the right edge of every lane is clipped and the end handle of a mask that runs to the end
+    /// of the video cannot be grabbed.
+    /// </summary>
+    private double TrackWidth
+    {
+        get
+        {
+            var viewport = LaneScroller?.ViewportWidth ?? 0;
+            return Math.Max(1, viewport > 0 ? viewport : Root.ActualWidth);
+        }
+    }
+
     private double TotalSeconds => Math.Max(0.001, Duration.TotalSeconds);
 
     private double TimeToX(TimeSpan time) => Math.Clamp(time.TotalSeconds / TotalSeconds, 0, 1) * TrackWidth;
@@ -464,6 +481,9 @@ public sealed partial class MaskTimeline : UserControl
     {
         if (_dragMode == DragMode.None) return;
         Lanes.ReleaseMouseCapture();
+        // Releasing capture normally raises LostMouseCapture; finish here too in case the capture was never
+        // acquired, otherwise the drag would stay live and keep resizing the region with no button pressed.
+        FinishDrag();
         e.Handled = true;
     }
 

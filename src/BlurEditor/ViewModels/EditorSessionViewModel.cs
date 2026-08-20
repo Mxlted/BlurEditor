@@ -9,6 +9,7 @@ namespace BlurEditor.ViewModels;
 
 public sealed class EditorSessionViewModel : INotifyPropertyChanged
 {
+    private readonly List<BlurRegion> _subscribedRegions = [];
     private BlurRegion? _selectedRegion;
     private VideoMetadata? _video;
     private TimeSpan _currentTime;
@@ -94,10 +95,15 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
 
     private void RegionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.OldItems is not null)
-            foreach (BlurRegion item in e.OldItems) item.PropertyChanged -= RegionChanged;
-        if (e.NewItems is not null)
-            foreach (BlurRegion item in e.NewItems) item.PropertyChanged += RegionChanged;
+        // Reset (Clear, raised by Load/Clear/Apply) carries no OldItems, so resync against the live
+        // collection instead of trusting the delta — otherwise removed regions keep their handler attached.
+        foreach (var region in _subscribedRegions) region.PropertyChanged -= RegionChanged;
+        _subscribedRegions.Clear();
+        foreach (var region in Regions)
+        {
+            region.PropertyChanged += RegionChanged;
+            _subscribedRegions.Add(region);
+        }
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Regions)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasEnabledRegions)));
     }
