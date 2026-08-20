@@ -16,7 +16,7 @@ The intended path is deliberately short:
 - Three censor styles per mask — **Blur** (`gblur`), **Pixelate** (area downscale + nearest-neighbour upscale) and **Solid** (black fill) — each with Low/Medium/High strength.
 - Live preview on the stage: each mask shows an approximation of its censor effect over the playing video, and custom-range masks only render while the playhead is inside their range.
 - Editable mask names (auto-named "Blur 1", "Blur 2", …; `F2` or double-click to rename) and a mask inspector with a pixel position/size readout.
-- Multi-lane mask timeline under the transport: one lane per mask, drag handles on the selected lane to trim or move a custom range (`Shift` snaps to whole seconds), click the ruler to seek.
+- Multi-lane mask timeline under the transport: one lane per mask, drag handles on the selected lane to trim or move a custom range (handles snap to the playhead when close; `Shift` snaps to whole seconds instead), click the ruler to seek.
 - Recent files dropdown beside Open (last 8, missing files are pruned).
 - Export dropdown with Export As…, Quick Export and a persisted Quality submenu.
 - Normalized mask coordinates independent of window size and DPI. Letterbox/pillarbox space cannot create a mask.
