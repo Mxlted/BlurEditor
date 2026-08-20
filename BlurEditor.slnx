@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BlurEditor/BlurEditor.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BlurEditor.LogicTests/BlurEditor.LogicTests.csproj" />
+  </Folder>
+</Solution>

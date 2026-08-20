@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+artifacts/
+publish/
+src/BlurEditor/tools/ffmpeg/*.exe
+src/BlurEditor/tools/ffmpeg/*.dll
+!src/BlurEditor/tools/ffmpeg/README.txt

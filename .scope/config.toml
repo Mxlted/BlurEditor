@@ -1,0 +1,30 @@
+[project]
+name = "BlurEditor"
+languages = []
+
+[index]
+ignore = [
+    "node_modules",
+    "dist",
+    "build",
+    ".git",
+]
+include_tests = true
+vendor_patterns = [
+    "node_modules",
+    "vendor",
+    "target",
+    ".cargo",
+    "venv",
+    "site-packages",
+    ".m2",
+    "third_party",
+]
+
+[embeddings]
+provider = "local"
+model = "nomic-embed-code"
+
+[output]
+max_refs = 20
+max_impact_depth = 3
