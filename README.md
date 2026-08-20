@@ -12,9 +12,15 @@ The intended path is deliberately short:
 - Open button, drag-and-drop, `Ctrl+O`, and an optional video path passed to the EXE.
 - Large aspect-correct preview with playback, scrubbing, seeking, timestamps, and keyboard controls.
 - FFmpeg-generated H.264 preview fallback when Windows cannot play the source directly. Proxies are local, temporary, and deleted when the app closes.
-- Always-ready rectangular blur tool with multiple masks, selection, move, eight resize handles, delete, blur strength, enable/disable, entire-video timing, and custom timing.
+- Always-ready rectangular mask tool with multiple masks, selection, move, eight resize handles, delete, duplicate, enable/disable, entire-video timing, and custom timing.
+- Three censor styles per mask — **Blur** (`gblur`), **Pixelate** (area downscale + nearest-neighbour upscale) and **Solid** (black fill) — each with Low/Medium/High strength.
+- Live preview on the stage: each mask shows an approximation of its censor effect over the playing video, and custom-range masks only render while the playhead is inside their range.
+- Editable mask names (auto-named "Blur 1", "Blur 2", …; `F2` or double-click to rename) and a mask inspector with a pixel position/size readout.
+- Multi-lane mask timeline under the transport: one lane per mask, drag handles on the selected lane to trim or move a custom range (`Shift` snaps to whole seconds), click the ruler to seek.
+- Recent files dropdown beside Open (last 8, missing files are pruned).
+- Export dropdown with Export As…, Quick Export and a persisted Quality submenu.
 - Normalized mask coordinates independent of window size and DPI. Letterbox/pillarbox space cannot create a mask.
-- Whole-edit undo/redo for mask creation, deletion, move, resize, strength, timing, and enable changes. A drag creates one history entry rather than one entry per mouse move.
+- Whole-edit undo/redo for mask creation, deletion, duplication, move, resize, nudge, rename, style, strength, timing, and enable changes — whether made on the stage, in the inspector, or by dragging in the timeline. A drag creates one history entry rather than one entry per mouse move.
 - FFmpeg/ffprobe discovery from a bundled folder or PATH, plus an optional settings override.
 - Startup and pre-export validation that `hevc_nvenc` exists and can actually initialize on the installed NVIDIA GPU/driver.
 - HEVC NVENC quality profiles, machine-readable progress, responsive cancellation, incomplete-file cleanup, MP4 fast-start, audio stream copy where safe, and AAC fallback.
@@ -100,13 +106,18 @@ Copy the desired FFmpeg executables to `publish\...\tools\ffmpeg` if they were n
 | `Left` / `Right` | Seek about 1 second |
 | `Shift+Left` / `Shift+Right` | Seek about 5 seconds |
 | `Ctrl+Left` / `Ctrl+Right` | Seek about one frame using the probed average rate |
-| `Home` / `End` | Seek to start / end |
+| `Home` / `End` | Seek to start / end (also the ⏮ / ⏭ transport buttons) |
 | `B` | Focus the blur tool (the tool is already active by default) |
 | `Delete` / `Backspace` | Delete selected mask |
 | `Escape` | Deselect mask |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` or `Ctrl+Shift+Z` | Redo |
 | `I` / `O` | Set selected mask start / end to the playhead |
+| `Ctrl+D` | Duplicate selected mask (new id, "… copy" name) |
+| `Ctrl+C` | Copy the current timecode |
+| `F2` | Rename the selected mask (focuses the inspector name box; double-clicking a mask does the same) |
+| `Ctrl+Shift+Arrows` | Nudge the selected mask by one source pixel (one undo entry per press) |
+| `Tab` / `Shift+Tab` | Cycle through masks — only while keyboard focus is on the video stage or the mask list; elsewhere `Tab` moves focus normally |
 
 Editing shortcuts do not fire while a text or combo field has focus.
 
@@ -116,12 +127,18 @@ The code is intentionally separated along growth boundaries without introducing 
 
 ```text
 UI (MainWindow, SettingsWindow)
- ├─ VideoMaskEditor       playback surface and immediate mask manipulation
+ ├─ MainWindow.xaml.cs    composition root: wiring, lifecycle, settings, recent files, keyboard routing
+ │   ├─ MainWindow.Playback.cs  MediaElement control, seek, tick timer, transport
+ │   ├─ MainWindow.Masks.cs     mask CRUD, selection, undo capture pattern
+ │   └─ MainWindow.Export.cs    export flow, quality menu, progress/complete/error panel
+ ├─ VideoMaskEditor       playback surface, live censor preview, immediate mask manipulation
+ ├─ MaskInspector         selected-mask editor (name, style, strength, timing, px readout)
+ ├─ MaskTimeline          one lane per mask under the seek bar; drag to trim/move custom ranges
  ├─ EditorSessionViewModel in-memory video/mask session
  └─ UndoRedoService       snapshot-based edit history
 
 Core editing
- ├─ BlurRegion            normalized geometry, strength, timing, enabled state
+ ├─ BlurRegion            normalized geometry, censor style, strength, timing, enabled state
  ├─ VideoCoordinateMapper display ↔ normalized ↔ decoded-pixel mapping
  └─ VideoMetadata         codec, timing, rotation, SAR, and display dimensions
 
@@ -150,9 +167,12 @@ Each enabled mask is generated as a filter chain, not user-provided filter text:
 
 1. Split the current video result.
 2. Crop the mask's decoded-pixel rectangle.
-3. Apply a strength-mapped `gblur`.
+3. Apply the mask's censor style:
+   - **Blur** — strength-mapped `gblur` (sigma 8 / 16 / 28).
+   - **Pixelate** — `scale` down by a strength-mapped factor (8 / 16 / 28, never below 2×2) with `flags=area`, then `scale` back to the crop size with `flags=neighbor`.
+   - **Solid** — `drawbox` filling the crop with black.
 4. Overlay the result at the original location.
-5. For a custom range, enable the overlay with a generated `between(t,start,end)` expression.
+5. For a custom range, enable the overlay with a generated `between(t,start,end)` expression. Custom ranges are always at least 0.1 s long.
 
 Additional masks chain from the previous result. HEVC quality uses NVENC VBR/CQ-oriented settings rather than a large fixed bitrate. Resolution, timestamps/frame pacing, aspect ratio, duration, metadata, and audio are preserved where the MP4 container permits. AAC fallback uses 192 kbps.
 
@@ -164,7 +184,7 @@ Settings and logs live under `%LOCALAPPDATA%\BlurEditor`. The active log rotates
 
 ## Known limitations in this first version
 
-- Preview blur is a clear patterned censor overlay rather than a live pixel-identical `gblur`. The exported blur is real and authoritative.
+- The stage preview approximates each censor style with WPF effects (a `BlurEffect`, a blur-plus-checker for pixelate, a black fill for solid); it is not pixel-identical to FFmpeg's output. The exported effect is authoritative.
 - Native preview depends on Windows Media Foundation. Inputs it cannot render trigger a local FFmpeg H.264/AAC proxy, which can take time for long or unusual files.
 - Seeking is practical rather than sample/frame-authoring accurate. `Ctrl+Arrow` uses the probed average frame rate, and variable-frame-rate sources may land on the nearest decodable frame.
 - HDR/10-bit sources are encoded as Main10 where detected, but the WPF preview is not a color-managed HDR reference monitor.

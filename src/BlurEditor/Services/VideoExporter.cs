@@ -28,7 +28,8 @@ public sealed class VideoExporter(
         }
 
         var arguments = BuildArguments(request);
-        AppLogger.Info($"FFmpeg export command: {FormatCommand(installation.FfmpegPath, arguments)}");
+        var command = FormatCommand(installation.FfmpegPath, arguments);
+        AppLogger.Info($"FFmpeg export command: {command}");
         var start = new ProcessStartInfo(installation.FfmpegPath)
         {
             UseShellExecute = false,
@@ -53,13 +54,13 @@ public sealed class VideoExporter(
             {
                 progress?.Report(new ExportProgress(1, request.Metadata.Duration, stopwatch.Elapsed));
                 AppLogger.Info($"Export completed in {stopwatch.Elapsed}: {request.OutputPath}");
-                return ExportResult.Completed();
+                return ExportResult.Completed() with { Command = command };
             }
 
             TryDelete(request.OutputPath);
             var message = FriendlyExportError(errors, process.ExitCode);
             AppLogger.Error($"Export failed ({process.ExitCode}): {errors}");
-            return ExportResult.Failed(message, errors);
+            return ExportResult.Failed(message, errors) with { Command = command };
         }
         catch (OperationCanceledException)
         {
@@ -71,7 +72,7 @@ public sealed class VideoExporter(
         {
             TryDelete(request.OutputPath);
             AppLogger.Error("Export process failed", exception);
-            return ExportResult.Failed("FFmpeg could not complete the export.", exception.ToString());
+            return ExportResult.Failed("FFmpeg could not complete the export.", exception.ToString()) with { Command = command };
         }
     }
 

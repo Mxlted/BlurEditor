@@ -52,7 +52,7 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
     {
         var region = new BlurRegion
         {
-            Name = $"Blur {Regions.Count + 1}",
+            Name = NextFreeName(),
             Bounds = bounds,
             Strength = strength,
             TimingMode = MaskTimingMode.EntireVideo,
@@ -70,7 +70,17 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
         var index = Regions.IndexOf(SelectedRegion);
         Regions.Remove(SelectedRegion);
         SelectedRegion = Regions.Count == 0 ? null : Regions[Math.Clamp(index - 1, 0, Regions.Count - 1)];
-        RenameRegions();
+    }
+
+    /// <summary>"Blur N" with the smallest N not already used by an existing mask name.</summary>
+    public string NextFreeName()
+    {
+        var used = new HashSet<string>(Regions.Select(region => region.Name), StringComparer.OrdinalIgnoreCase);
+        for (var n = 1; ; n++)
+        {
+            var candidate = $"Blur {n}";
+            if (!used.Contains(candidate)) return candidate;
+        }
     }
 
     public EditorSnapshot Capture() => EditorSnapshot.Capture(Regions, SelectedRegion?.Id);
@@ -97,11 +107,6 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Regions)));
         if (e.PropertyName == nameof(BlurRegion.Enabled))
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasEnabledRegions)));
-    }
-
-    private void RenameRegions()
-    {
-        for (var index = 0; index < Regions.Count; index++) Regions[index].Name = $"Blur {index + 1}";
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

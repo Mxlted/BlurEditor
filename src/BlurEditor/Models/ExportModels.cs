@@ -13,6 +13,9 @@ public sealed record ExportProgress(double Fraction, TimeSpan Processed, TimeSpa
 
 public sealed record ExportResult(bool Success, bool Cancelled, string? ErrorMessage, string TechnicalDetails)
 {
+    /// <summary>The formatted FFmpeg command line that was (or would have been) executed, when known.</summary>
+    public string? Command { get; init; }
+
     public static ExportResult Completed() => new(true, false, null, string.Empty);
     public static ExportResult CancelledByUser() => new(false, true, null, string.Empty);
     public static ExportResult Failed(string message, string details) => new(false, false, message, details);

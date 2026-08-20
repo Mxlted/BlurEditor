@@ -6,7 +6,10 @@ namespace BlurEditor.Services;
 
 public sealed class PreviewProxyService(FfmpegInstallation installation) : IDisposable
 {
-    private readonly HashSet<string> _temporaryFiles = new(StringComparer.OrdinalIgnoreCase);
+    // Only proxies this instance transcoded itself; reused cache hits belong to whoever created them.
+    private readonly HashSet<string> _createdFiles = new(StringComparer.OrdinalIgnoreCase);
+
+    public string FfmpegPath => installation.FfmpegPath;
 
     public async Task<string> CreateAsync(string inputPath, CancellationToken cancellationToken)
     {
@@ -15,8 +18,8 @@ public sealed class PreviewProxyService(FfmpegInstallation installation) : IDisp
         var identity = $"{Path.GetFullPath(inputPath)}|{File.GetLastWriteTimeUtc(inputPath).Ticks}|{new FileInfo(inputPath).Length}";
         var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..20] + ".mp4";
         var output = Path.Combine(root, name);
-        _temporaryFiles.Add(output);
         if (File.Exists(output) && new FileInfo(output).Length > 1024) return output;
+        _createdFiles.Add(output);
 
         var start = new ProcessStartInfo(installation.FfmpegPath)
         {
@@ -46,8 +49,8 @@ public sealed class PreviewProxyService(FfmpegInstallation installation) : IDisp
 
     public void Dispose()
     {
-        foreach (var file in _temporaryFiles)
+        foreach (var file in _createdFiles)
             try { if (File.Exists(file)) File.Delete(file); } catch { }
-        _temporaryFiles.Clear();
+        _createdFiles.Clear();
     }
 }

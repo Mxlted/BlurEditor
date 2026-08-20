@@ -1,0 +1,72 @@
+<UserControl x:Class="BlurEditor.Controls.MaskInspector"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Focusable="False">
+    <Grid>
+        <StackPanel x:Name="EmptyState" VerticalAlignment="Center" Margin="12">
+            <TextBlock Text="Draw on the video" FontWeight="SemiBold" FontSize="15" HorizontalAlignment="Center" />
+            <TextBlock Text="Drag directly over anything private. New masks cover the entire video by default. Double-click a mask to rename it."
+                       TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,7,0,0" />
+        </StackPanel>
+
+        <ScrollViewer x:Name="Editor" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="2,4,4,4">
+                <TextBlock Text="SELECTED MASK" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource MutedTextBrush}" />
+
+                <TextBlock Text="Name" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,12,0,5" />
+                <TextBox x:Name="NameBox" KeyDown="NameBox_KeyDown" LostFocus="NameBox_LostFocus" ToolTip="Rename (F2) · Enter to apply" />
+
+                <CheckBox x:Name="EnabledCheck" Content="Mask enabled" IsChecked="True" Margin="0,12,0,0"
+                          Checked="EnabledCheck_Changed" Unchecked="EnabledCheck_Changed" />
+
+                <TextBlock Text="Style" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
+                <Border Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                    <UniformGrid Columns="3">
+                        <RadioButton x:Name="StyleBlur" Style="{StaticResource SegmentRadio}" Content="Blur" GroupName="CensorStyle" Tag="Blur" Checked="Style_Checked" />
+                        <RadioButton x:Name="StylePixelate" Style="{StaticResource SegmentRadio}" Content="Pixelate" GroupName="CensorStyle" Tag="Pixelate" Checked="Style_Checked" />
+                        <RadioButton x:Name="StyleSolid" Style="{StaticResource SegmentRadio}" Content="Solid" GroupName="CensorStyle" Tag="Solid" Checked="Style_Checked" />
+                    </UniformGrid>
+                </Border>
+
+                <TextBlock x:Name="StrengthLabel" Text="Strength" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
+                <ComboBox x:Name="StrengthCombo" SelectionChanged="StrengthCombo_SelectionChanged">
+                    <ComboBoxItem Content="Low" Tag="Low" />
+                    <ComboBoxItem Content="Medium" Tag="Medium" />
+                    <ComboBoxItem Content="High — recommended" Tag="High" />
+                </ComboBox>
+
+                <TextBlock Text="Active" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
+                <ComboBox x:Name="TimingCombo" SelectionChanged="TimingCombo_SelectionChanged">
+                    <ComboBoxItem Content="Entire video" Tag="EntireVideo" />
+                    <ComboBoxItem Content="Custom time range" Tag="CustomRange" />
+                </ComboBox>
+
+                <StackPanel x:Name="CustomTimingPanel" Visibility="Collapsed">
+                    <TextBlock Text="Start" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,12,0,5" />
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBox x:Name="StartText" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                                 LostFocus="TimeText_LostFocus" KeyDown="TimeText_KeyDown" />
+                        <Button Grid.Column="1" Style="{StaticResource IconButton}" Content="&#xE7C8;" Click="SetStart_Click"
+                                Padding="8,6" MinWidth="34" Margin="6,0,0,0" ToolTip="Set start to playhead (I)" />
+                    </Grid>
+                    <TextBlock Text="End" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,10,0,5" />
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBox x:Name="EndText" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                                 LostFocus="TimeText_LostFocus" KeyDown="TimeText_KeyDown" />
+                        <Button Grid.Column="1" Style="{StaticResource IconButton}" Content="&#xE7C8;" Click="SetEnd_Click"
+                                Padding="8,6" MinWidth="34" Margin="6,0,0,0" ToolTip="Set end to playhead (O)" />
+                    </Grid>
+                    <TextBlock Text="I sets start · O sets end · drag the lane in the timeline below" Foreground="{DynamicResource MutedTextBrush}"
+                               FontSize="10" Margin="0,8,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <TextBlock Text="Position · size" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
+                <Border Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="7" Padding="10,7">
+                    <TextBlock x:Name="PixelReadout" Text="—" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>
