@@ -23,19 +23,19 @@ public static class ThemeService
     {
         if (Application.Current is null) return;
         var dark = IsDark(preference);
-        Set("AppBackgroundBrush", dark ? "#0E1117" : "#F4F6F9");
-        Set("SurfaceBrush", dark ? "#161B24" : "#FFFFFF");
-        Set("SurfaceRaisedBrush", dark ? "#1D2430" : "#F0F3F8");
-        Set("SurfaceHoverBrush", dark ? "#273142" : "#E2E8F2");
-        Set("ControlPressedBrush", dark ? "#334057" : "#D7DFEC");
-        Set("BorderBrush", dark ? "#303A4B" : "#CDD5E1");
-        Set("TextBrush", dark ? "#F3F6FA" : "#172033");
-        Set("MutedTextBrush", dark ? "#98A4B7" : "#617087");
-        Set("DisabledTextBrush", dark ? "#5F6A7A" : "#99A3B0");
+        Set("AppBackgroundBrush", dark ? "#121212" : "#F4F6F9");
+        Set("SurfaceBrush", dark ? "#1A1A1A" : "#FFFFFF");
+        Set("SurfaceRaisedBrush", dark ? "#232323" : "#F0F3F8");
+        Set("SurfaceHoverBrush", dark ? "#2C2C2C" : "#E2E8F2");
+        Set("ControlPressedBrush", dark ? "#383838" : "#D7DFEC");
+        Set("BorderBrush", dark ? "#353535" : "#CDD5E1");
+        Set("TextBrush", dark ? "#F2F2F2" : "#172033");
+        Set("MutedTextBrush", dark ? "#A0A0A0" : "#617087");
+        Set("DisabledTextBrush", dark ? "#6B6B6B" : "#99A3B0");
         Set("AccentPressedBrush", dark ? "#5878E8" : "#4E6EDB");
-        Set("AccentSoftBrush", dark ? "#33486FBA" : "#2A5574D8");
-        Set("SliderTrackBrush", dark ? "#364153" : "#C7D0DE");
-        Set("ScrollThumbBrush", dark ? "#647187" : "#95A2B5");
+        Set("AccentSoftBrush", dark ? "#335C7FD0" : "#2A5574D8");
+        Set("SliderTrackBrush", dark ? "#3A3A3A" : "#C7D0DE");
+        Set("ScrollThumbBrush", dark ? "#707070" : "#95A2B5");
     }
 
     private static void Set(string key, string color) =>

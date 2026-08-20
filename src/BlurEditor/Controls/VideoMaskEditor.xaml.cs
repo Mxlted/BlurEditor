@@ -564,9 +564,10 @@ public partial class VideoMaskEditor : UserControl
             if (border.Child is null) border.Child = label;
             else
             {
-                var grid = new Grid();
-                grid.Children.Add(border.Child);
+                var existing = border.Child;
                 border.Child = null;
+                var grid = new Grid();
+                grid.Children.Add(existing);
                 grid.Children.Add(label);
                 border.Child = grid;
             }

@@ -404,4 +404,14 @@ public partial class MainWindow : Window
         start.ArgumentList.Add(path);
         Process.Start(start);
     }
+
+    /// <summary>Shows a recoverable UI fault in the status line (already logged by App).</summary>
+    public void ReportNonFatalError(Exception exception)
+    {
+        StatusText.Text = $"Something went wrong ({exception.GetType().Name}) — details in the local log";
+        StatusText.Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush");
+        var reset = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        reset.Tick += (_, _) => { reset.Stop(); StatusText.SetResourceReference(ForegroundProperty, "MutedTextBrush"); };
+        reset.Start();
+    }
 }
