@@ -439,7 +439,7 @@ public sealed partial class MaskTimeline : UserControl
             case DragMode.Move:
             {
                 var start = _dragOriginalStart + TimeSpan.FromSeconds(deltaSeconds);
-                if (snap) start = SnapWhole(start);
+                start = snap ? SnapWhole(start) : MagnetMove(start, length);
                 var maxStart = duration - length;
                 if (maxStart < TimeSpan.Zero) maxStart = TimeSpan.Zero;
                 start = Clamp(start, TimeSpan.Zero, maxStart);
@@ -450,7 +450,7 @@ public sealed partial class MaskTimeline : UserControl
             case DragMode.ResizeStart:
             {
                 var start = _dragOriginalStart + TimeSpan.FromSeconds(deltaSeconds);
-                if (snap) start = SnapWhole(start);
+                start = snap ? SnapWhole(start) : Magnet(start);
                 var maxStart = _dragOriginalEnd - MinimumLength;
                 if (maxStart < TimeSpan.Zero) maxStart = TimeSpan.Zero;
                 newStart = Clamp(start, TimeSpan.Zero, maxStart);
@@ -459,7 +459,7 @@ public sealed partial class MaskTimeline : UserControl
             case DragMode.ResizeEnd:
             {
                 var end = _dragOriginalEnd + TimeSpan.FromSeconds(deltaSeconds);
-                if (snap) end = SnapWhole(end);
+                end = snap ? SnapWhole(end) : Magnet(end);
                 var minEnd = _dragOriginalStart + MinimumLength;
                 if (minEnd > duration) minEnd = duration;
                 newEnd = Clamp(end, minEnd, duration);
@@ -521,6 +521,21 @@ public sealed partial class MaskTimeline : UserControl
         (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift ? Clamp(SnapWhole(time), TimeSpan.Zero, Duration) : time;
 
     private static TimeSpan SnapWhole(TimeSpan time) => TimeSpan.FromSeconds(Math.Round(time.TotalSeconds));
+
+    private const double MagnetPixels = 7;
+
+    /// <summary>Snaps <paramref name="time"/> to the playhead when within a few pixels of it.</summary>
+    private TimeSpan Magnet(TimeSpan time) =>
+        Math.Abs(TimeToX(time) - TimeToX(Position)) <= MagnetPixels ? Position : time;
+
+    /// <summary>For a whole-bar move: snap whichever edge (start or end) is closest to the playhead.</summary>
+    private TimeSpan MagnetMove(TimeSpan start, TimeSpan length)
+    {
+        var snappedStart = Magnet(start);
+        if (snappedStart != start) return snappedStart;
+        var snappedEnd = Magnet(start + length);
+        return snappedEnd - length;
+    }
 
     private static TimeSpan Clamp(TimeSpan value, TimeSpan min, TimeSpan max) =>
         value < min ? min : value > max ? max : value;

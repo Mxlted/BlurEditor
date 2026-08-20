@@ -98,7 +98,9 @@ public partial class VideoMaskEditor : UserControl
         _mediaOpened = false;
         _isPlaying = false;
         Player.Stop();
+        Player.Close();                       // a second Source on a Manual MediaElement never re-raises MediaOpened without this
         Player.Source = new Uri(path, UriKind.Absolute);
+        Player.Play();                        // Manual mode: kick the pipeline so MediaOpened fires; paused again in Player_MediaOpened
         EmptyState.Visibility = Visibility.Collapsed;
         ToolHint.Visibility = Visibility.Visible;
     }

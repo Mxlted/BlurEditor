@@ -235,6 +235,7 @@ public partial class MainWindow : Window
             StatusText.Text = "Drag on the video to add a blur";
             SyncSelectionUi();
             RefreshExportAvailability();
+            _ = WatchPreviewOpenAsync(token);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)
@@ -248,6 +249,19 @@ public partial class MainWindow : Window
             OpenButton.IsEnabled = true;
             RecentButton.IsEnabled = true;
         }
+    }
+
+    /// <summary>
+    /// MediaElement occasionally raises neither MediaOpened nor MediaFailed. Don't leave the busy overlay up forever:
+    /// after a grace period, fall back to the compatibility proxy once, then to an inline error.
+    /// </summary>
+    private async Task WatchPreviewOpenAsync(CancellationToken token)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(12), token); }
+        catch (OperationCanceledException) { return; }
+        if (VideoEditor.IsMediaOpened || _session.Video is null) return;
+        AppLogger.Info("Preview did not open in time; falling back.");
+        await HandlePreviewFailureAsync("The Windows media pipeline raised neither MediaOpened nor MediaFailed within 12 seconds.");
     }
 
     private void AddRecentFile(string fullPath)
