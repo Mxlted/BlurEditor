@@ -11,6 +11,7 @@ public sealed class AppSettings
     public bool RememberFolders { get; set; } = true;
     public string? LastOpenDirectory { get; set; }
     public string? LastExportDirectory { get; set; }
+    public List<string> RecentFiles { get; set; } = new();
     public string? FfmpegOverride { get; set; }
     public bool ShowFfmpegCommand { get; set; }
     public double WindowWidth { get; set; } = 1280;

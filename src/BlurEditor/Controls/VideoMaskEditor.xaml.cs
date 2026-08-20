@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using BlurEditor.Editing;
 using BlurEditor.Models;
@@ -16,7 +17,18 @@ public partial class VideoMaskEditor : UserControl
     private enum DragMode { None, Draw, Move, Resize }
     private enum Handle { None, NorthWest, North, NorthEast, East, SouthEast, South, SouthWest, West }
 
+    /// <summary>Cached live-preview visuals for one region; rebuilt only when the style/strength changes.</summary>
+    private sealed class PreviewVisual
+    {
+        public required Border Container { get; init; }
+        public required VisualBrush? Brush { get; init; }
+        public required CensorStyle Style { get; init; }
+        public required BlurStrength Strength { get; init; }
+    }
+
     private EditorSessionViewModel? _session;
+    private readonly List<BlurRegion> _subscribed = [];
+    private readonly Dictionary<Guid, PreviewVisual> _previews = [];
     private DragMode _dragMode;
     private Handle _handle;
     private DisplayPoint _startNormalized;
@@ -25,6 +37,7 @@ public partial class VideoMaskEditor : UserControl
     private bool _interactionStarted;
     private bool _isPlaying;
     private bool _mediaOpened;
+    private TimeSpan _previewTime;
 
     public VideoMaskEditor()
     {
@@ -41,12 +54,30 @@ public partial class VideoMaskEditor : UserControl
         set { if (_mediaOpened) Player.Position = value < TimeSpan.Zero ? TimeSpan.Zero : value; }
     }
 
+    /// <summary>
+    /// Playhead time used to decide whether a custom-range mask is currently active (and therefore previewed).
+    /// The host sets this on every playback tick; a redraw only happens when some mask's active state flips.
+    /// </summary>
+    public TimeSpan PreviewTime
+    {
+        get => _previewTime;
+        set
+        {
+            if (_previewTime == value) return;
+            var before = ActiveSignature();
+            _previewTime = value;
+            if (before != ActiveSignature()) Redraw();
+        }
+    }
+
     public event EventHandler? MediaOpened;
     public event EventHandler<ExceptionRoutedEventArgs>? MediaFailed;
     public event EventHandler? PlaybackEnded;
     public event EventHandler? EditStarting;
     public event EventHandler? EditCommitted;
     public event EventHandler? SelectionChanged;
+    /// <summary>Raised when a mask is double-clicked on the stage (host uses it to focus the name editor).</summary>
+    public event EventHandler<BlurRegion>? RegionDoubleClicked;
 
     public void Attach(EditorSessionViewModel session)
     {
@@ -54,12 +85,11 @@ public partial class VideoMaskEditor : UserControl
         {
             _session.Regions.CollectionChanged -= RegionsChanged;
             _session.PropertyChanged -= SessionChanged;
-            foreach (var region in _session.Regions) region.PropertyChanged -= RegionChanged;
         }
         _session = session;
         _session.Regions.CollectionChanged += RegionsChanged;
         _session.PropertyChanged += SessionChanged;
-        foreach (var region in _session.Regions) region.PropertyChanged += RegionChanged;
+        ResyncSubscriptions();
         Redraw();
     }
 
@@ -89,7 +119,11 @@ public partial class VideoMaskEditor : UserControl
     public void TogglePlayback() { if (_isPlaying) Pause(); else Play(); }
     public void ShowBusy(string message) { BusyText.Text = message; BusyState.Visibility = Visibility.Visible; }
     public void HideBusy() => BusyState.Visibility = Visibility.Collapsed;
-    public void SetPlayhead(TimeSpan time) { if (_session is not null) _session.CurrentTime = time; Redraw(); }
+    public void SetPlayhead(TimeSpan time)
+    {
+        if (_session is not null) _session.CurrentTime = time;
+        PreviewTime = time;
+    }
 
     private void Player_MediaOpened(object sender, RoutedEventArgs e)
     {
@@ -115,9 +149,29 @@ public partial class VideoMaskEditor : UserControl
 
     private void RegionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.OldItems is not null) foreach (BlurRegion item in e.OldItems) item.PropertyChanged -= RegionChanged;
-        if (e.NewItems is not null) foreach (BlurRegion item in e.NewItems) item.PropertyChanged += RegionChanged;
+        // Reset (Clear) carries no OldItems, so resync against the live collection every time.
+        ResyncSubscriptions();
+        PruneStalePreviews();
         Redraw();
+    }
+
+    private void ResyncSubscriptions()
+    {
+        foreach (var region in _subscribed) region.PropertyChanged -= RegionChanged;
+        _subscribed.Clear();
+        if (_session is null) return;
+        foreach (var region in _session.Regions)
+        {
+            region.PropertyChanged += RegionChanged;
+            _subscribed.Add(region);
+        }
+    }
+
+    private void PruneStalePreviews()
+    {
+        if (_session is null) { _previews.Clear(); return; }
+        var live = _session.Regions.Select(r => r.Id).ToHashSet();
+        foreach (var id in _previews.Keys.Where(id => !live.Contains(id)).ToList()) _previews.Remove(id);
     }
 
     private void SessionChanged(object? sender, PropertyChangedEventArgs e)
@@ -140,6 +194,19 @@ public partial class VideoMaskEditor : UserControl
         Focus();
         var position = e.GetPosition(Overlay);
         var point = new DisplayPoint(position.X, position.Y);
+
+        if (e.ClickCount == 2)
+        {
+            var target = HitRegion(point);
+            if (target is not null)
+            {
+                _session.SelectedRegion = target;
+                RegionDoubleClicked?.Invoke(this, target);
+                e.Handled = true;
+                return;
+            }
+        }
+
         if (!VideoCoordinateMapper.TryDisplayToNormalized(point, Viewport, out var normalized))
         {
             _session.SelectedRegion = null;
@@ -316,6 +383,22 @@ public partial class VideoMaskEditor : UserControl
         yield return (Handle.West, new DisplayPoint(rect.X, centerY));
     }
 
+    // ---------------------------------------------------------------- rendering
+
+    private bool IsActive(BlurRegion region) =>
+        region.Enabled && (region.TimingMode == MaskTimingMode.EntireVideo ||
+                           (_previewTime >= region.Start && _previewTime <= region.End));
+
+    /// <summary>Bitmask of which regions are active at the current preview time; used to skip no-op redraws on tick.</summary>
+    private ulong ActiveSignature()
+    {
+        if (_session is null) return 0;
+        ulong signature = 0;
+        for (var index = 0; index < _session.Regions.Count; index++)
+            if (IsActive(_session.Regions[index])) signature ^= 1UL << (index % 64);
+        return signature;
+    }
+
     private void Redraw()
     {
         if (Overlay is null) return;
@@ -323,41 +406,177 @@ public partial class VideoMaskEditor : UserControl
         if (_session?.Video is null) return;
         var viewport = Viewport;
         Overlay.Clip = new RectangleGeometry(new Rect(viewport.X, viewport.Y, viewport.Width, viewport.Height));
+        var selectedRect = default(DisplayRect);
+        var hasSelected = false;
+
+        // Pass 1: live previews (underneath every outline so labels/handles stay readable).
+        foreach (var region in _session.Regions)
+        {
+            if (!IsActive(region)) continue;
+            var rect = VideoCoordinateMapper.NormalizedToDisplay(region.Bounds, viewport);
+            var preview = GetPreview(region);
+            LayoutPreview(preview, rect);
+            Overlay.Children.Add(preview.Container);
+        }
+
+        // Pass 2: outlines + labels.
         foreach (var region in _session.Regions)
         {
             var selected = ReferenceEquals(region, _session.SelectedRegion);
-            var active = region.Enabled && (region.TimingMode == MaskTimingMode.EntireVideo ||
-                (_session.CurrentTime >= region.Start && _session.CurrentTime <= region.End));
-            AddRegionVisual(region, VideoCoordinateMapper.NormalizedToDisplay(region.Bounds, viewport), selected, active);
+            var rect = VideoCoordinateMapper.NormalizedToDisplay(region.Bounds, viewport);
+            AddOutline(region, rect, selected, IsActive(region));
+            if (selected) { selectedRect = rect; hasSelected = true; }
         }
         if (_draft is { } draft)
-            AddRegionVisual(null, VideoCoordinateMapper.NormalizedToDisplay(draft, viewport), true, true);
+        {
+            var rect = VideoCoordinateMapper.NormalizedToDisplay(draft, viewport);
+            AddOutline(null, rect, true, true);
+            selectedRect = rect; hasSelected = true;
+        }
+
+        // Pass 3: handles on top of everything.
+        if (hasSelected) AddHandles(selectedRect);
     }
 
-    private void AddRegionVisual(BlurRegion? region, DisplayRect rect, bool selected, bool active)
+    private PreviewVisual GetPreview(BlurRegion region)
+    {
+        if (_previews.TryGetValue(region.Id, out var existing) &&
+            existing.Style == region.Style && existing.Strength == region.Strength)
+            return existing;
+
+        var created = BuildPreview(region.Style, region.Strength);
+        _previews[region.Id] = created;
+        return created;
+    }
+
+    private PreviewVisual BuildPreview(CensorStyle style, BlurStrength strength)
+    {
+        var container = new Border { IsHitTestVisible = false, ClipToBounds = true, CornerRadius = new CornerRadius(2) };
+        VisualBrush? brush = null;
+
+        switch (style)
+        {
+            case CensorStyle.Solid:
+                container.Child = new Rectangle { Fill = Brushes.Black };
+                break;
+
+            case CensorStyle.Pixelate:
+            {
+                brush = CreatePlayerBrush();
+                var grid = new Grid();
+                var sample = new Rectangle { Fill = brush, Effect = new BlurEffect { Radius = 4, KernelType = KernelType.Box, RenderingBias = RenderingBias.Performance } };
+                RenderOptions.SetBitmapScalingMode(sample, BitmapScalingMode.NearestNeighbor);
+                RenderOptions.SetEdgeMode(sample, EdgeMode.Aliased);
+                var checker = new Rectangle();
+                checker.SetResourceReference(Shape.FillProperty, "PixelateCheckerBrush");
+                grid.Children.Add(sample);
+                grid.Children.Add(checker);
+                container.Child = grid;
+                break;
+            }
+
+            default:
+            {
+                brush = CreatePlayerBrush();
+                var radius = strength switch { BlurStrength.Low => 6, BlurStrength.Medium => 12, _ => 20 };
+                container.Child = new Rectangle
+                {
+                    Fill = brush,
+                    Effect = new BlurEffect { Radius = radius, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance }
+                };
+                break;
+            }
+        }
+
+        return new PreviewVisual { Container = container, Brush = brush, Style = style, Strength = strength };
+    }
+
+    private VisualBrush CreatePlayerBrush() => new()
+    {
+        Visual = Player,
+        ViewboxUnits = BrushMappingMode.RelativeToBoundingBox,
+        ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+        Viewport = new Rect(0, 0, 1, 1),
+        Stretch = Stretch.Fill,
+        AutoLayoutContent = false
+    };
+
+    /// <summary>
+    /// Positions a cached preview over <paramref name="rect"/> and points its VisualBrush at the matching
+    /// slice of the Player. The Player fills the whole stage (letterboxed internally), so the viewbox is the
+    /// display rect expressed relative to the stage, not the region's video-normalized bounds.
+    /// </summary>
+    private void LayoutPreview(PreviewVisual preview, DisplayRect rect)
+    {
+        var width = Math.Max(1, rect.Width);
+        var height = Math.Max(1, rect.Height);
+        preview.Container.Width = width;
+        preview.Container.Height = height;
+        Canvas.SetLeft(preview.Container, rect.X);
+        Canvas.SetTop(preview.Container, rect.Y);
+
+        if (preview.Brush is null) return;
+        var stageWidth = Math.Max(1, Player.ActualWidth);
+        var stageHeight = Math.Max(1, Player.ActualHeight);
+        preview.Brush.Viewbox = new Rect(
+            Math.Clamp(rect.X / stageWidth, 0, 1), Math.Clamp(rect.Y / stageHeight, 0, 1),
+            Math.Clamp(width / stageWidth, 0, 1), Math.Clamp(height / stageHeight, 0, 1));
+    }
+
+    private void AddOutline(BlurRegion? region, DisplayRect rect, bool selected, bool active)
     {
         var border = new Border
         {
             Width = Math.Max(1, rect.Width), Height = Math.Max(1, rect.Height),
-            BorderThickness = new Thickness(selected ? 2 : 1.25),
-            BorderBrush = selected ? FindBrush("AccentBrush") : new SolidColorBrush(Color.FromArgb(210, 225, 232, 244)),
-            Background = CreateMaskBrush(active ? (byte)110 : (byte)45),
-            CornerRadius = new CornerRadius(3), IsHitTestVisible = false,
-            Child = region is null ? null : new TextBlock
+            CornerRadius = new CornerRadius(3), IsHitTestVisible = false, ClipToBounds = true
+        };
+
+        if (active)
+        {
+            border.BorderThickness = new Thickness(selected ? 2 : 1.25);
+            border.BorderBrush = selected ? FindBrush("AccentBrush") : new SolidColorBrush(Color.FromArgb(210, 225, 232, 244));
+            if (region is null) border.Background = new SolidColorBrush(Color.FromArgb(50, 109, 141, 255));
+        }
+        else
+        {
+            // Inactive (disabled or playhead outside range): thin dashed outline only, no preview.
+            border.BorderThickness = new Thickness(0);
+            var dashed = new Rectangle
+            {
+                StrokeThickness = selected ? 1.5 : 1,
+                StrokeDashArray = [4, 3],
+                Stroke = selected ? FindBrush("AccentBrush") : new SolidColorBrush(Color.FromArgb(150, 225, 232, 244)),
+                RadiusX = 3, RadiusY = 3, IsHitTestVisible = false
+            };
+            border.Child = dashed;
+            border.Opacity = 0.85;
+        }
+
+        if (region is not null)
+        {
+            var label = new TextBlock
             {
                 Text = region.Name, FontSize = 11, FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(7, 4, 0, 0), VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(7, 4, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left,
                 Foreground = active ? Brushes.White : new SolidColorBrush(Color.FromArgb(180, 255, 255, 255)),
-                Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = .8 }
+                Effect = new DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = .8 }
+            };
+            if (border.Child is null) border.Child = label;
+            else
+            {
+                var grid = new Grid();
+                grid.Children.Add(border.Child);
+                border.Child = null;
+                grid.Children.Add(label);
+                border.Child = grid;
             }
-        };
-        if (!active)
-        {
-            border.BorderBrush = new SolidColorBrush(Color.FromArgb(120, 225, 232, 244));
-            border.Opacity = 0.6;
         }
+
         Canvas.SetLeft(border, rect.X); Canvas.SetTop(border, rect.Y); Overlay.Children.Add(border);
-        if (!selected) return;
+    }
+
+    private void AddHandles(DisplayRect rect)
+    {
         foreach (var (_, point) in HandlePoints(rect))
         {
             var handle = new Ellipse
@@ -367,16 +586,6 @@ public partial class VideoMaskEditor : UserControl
             };
             Canvas.SetLeft(handle, point.X - 5); Canvas.SetTop(handle, point.Y - 5); Overlay.Children.Add(handle);
         }
-    }
-
-    private static Brush CreateMaskBrush(byte alpha)
-    {
-        var group = new DrawingGroup();
-        group.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromArgb(alpha, 48, 58, 74)), null,
-            new RectangleGeometry(new Rect(0, 0, 12, 12))));
-        var pen = new Pen(new SolidColorBrush(Color.FromArgb((byte)Math.Min(200, alpha + 50), 215, 226, 244)), 2);
-        group.Children.Add(new GeometryDrawing(null, pen, Geometry.Parse("M -3,12 L 12,-3 M 3,15 L 15,3")));
-        return new DrawingBrush(group) { TileMode = TileMode.Tile, Viewport = new Rect(0, 0, 12, 12), ViewportUnits = BrushMappingMode.Absolute };
     }
 
     private Brush FindBrush(string key) => (Brush)FindResource(key);

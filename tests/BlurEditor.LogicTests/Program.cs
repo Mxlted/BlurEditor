@@ -19,7 +19,13 @@ var tests = new (string Name, Action Run)[]
     ("filename suggestion uses blurred suffix", FilenameSuggestion),
     ("filename collisions increment safely", FilenameCollision),
     ("timing clamps to source duration", TimingClamps),
-    ("zero-start entire-video range is valid", ZeroStartTiming)
+    ("zero-start entire-video range is valid", ZeroStartTiming),
+    ("pixelate filter uses area downscale and neighbor upscale", PixelateFilter),
+    ("solid filter uses drawbox fill", SolidFilter),
+    ("pixelate tiny region clamps to at least 2px", PixelateTinyRegionClamps),
+    ("clone with new id gets new id and copy name", CloneWithNewIdCopies),
+    ("fingerprint changes when style or name changes", FingerprintTracksStyleAndName),
+    ("clone preserves id", ClonePreservesId)
 };
 
 var failures = new List<string>();
@@ -176,6 +182,75 @@ static void ZeroStartTiming()
     Equal(TimeSpan.Zero, region.Start);
     Equal(TimeSpan.FromSeconds(12), region.End);
     True(region.Start <= region.End);
+}
+
+static void PixelateFilter()
+{
+    var region = Region(new NormalizedRect(.1, .2, .3, .4));
+    region.Style = CensorStyle.Pixelate;
+    region.Strength = BlurStrength.Medium;
+    var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { region });
+    Contains("crop=576:432:192:216,scale=36:27:flags=area,scale=576:432:flags=neighbor[blur0]", graph);
+    False(graph.Contains("gblur", StringComparison.Ordinal));
+}
+
+static void SolidFilter()
+{
+    var region = Region(new NormalizedRect(.1, .2, .3, .4));
+    region.Style = CensorStyle.Solid;
+    var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { region });
+    Contains("crop=576:432:192:216,drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill[blur0]", graph);
+    False(graph.Contains("gblur", StringComparison.Ordinal));
+}
+
+static void PixelateTinyRegionClamps()
+{
+    var region = Region(new NormalizedRect(0, 0, 10d / 1920d, 10d / 1080d));
+    region.Style = CensorStyle.Pixelate;
+    region.Strength = BlurStrength.High;
+    var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { region });
+    Contains("scale=2:2:flags=area,scale=10:10:flags=neighbor", graph);
+}
+
+static void CloneWithNewIdCopies()
+{
+    var region = Region(new NormalizedRect(.1, .1, .2, .2));
+    region.Style = CensorStyle.Solid;
+    region.TimingMode = MaskTimingMode.CustomRange;
+    region.Start = TimeSpan.FromSeconds(1);
+    region.End = TimeSpan.FromSeconds(5);
+    var copy = region.CloneWithNewId();
+    True(copy.Id != region.Id);
+    Equal("Blur 1 copy", copy.Name);
+    Equal(region.Bounds, copy.Bounds);
+    Equal(region.Style, copy.Style);
+    Equal(region.Strength, copy.Strength);
+    Equal(region.TimingMode, copy.TimingMode);
+    Equal(region.Start, copy.Start);
+    Equal(region.End, copy.End);
+    Equal(region.Enabled, copy.Enabled);
+}
+
+static void FingerprintTracksStyleAndName()
+{
+    var region = Region(new NormalizedRect(.1, .1, .2, .2));
+    var original = EditorSnapshot.Capture(new[] { region }, region.Id).Fingerprint;
+    region.Style = CensorStyle.Pixelate;
+    var afterStyle = EditorSnapshot.Capture(new[] { region }, region.Id).Fingerprint;
+    True(original != afterStyle);
+    region.Name = "Face";
+    var afterName = EditorSnapshot.Capture(new[] { region }, region.Id).Fingerprint;
+    True(afterStyle != afterName);
+}
+
+static void ClonePreservesId()
+{
+    var region = Region(new NormalizedRect(.1, .1, .2, .2));
+    region.Style = CensorStyle.Pixelate;
+    var clone = region.Clone();
+    Equal(region.Id, clone.Id);
+    Equal(region.Name, clone.Name);
+    Equal(region.Style, clone.Style);
 }
 
 static VideoMetadata Metadata(int width = 1920, int height = 1080) => new()

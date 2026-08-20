@@ -489,4 +489,32 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <!-- MaskTimeline: hatched bar for EntireVideo lanes (theme-aware via DynamicResource). -->
+    <DrawingBrush x:Key="TimelineHatchBrush" TileMode="Tile" Viewport="0,0,8,8" ViewportUnits="Absolute" Opacity="0.85">
+        <DrawingBrush.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="{DynamicResource SurfaceRaisedBrush}">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="0,0,8,8" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Geometry="M -2,8 L 8,-2 M 2,10 L 10,2">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="{DynamicResource BorderBrush}" Thickness="1.5" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+
+    <!-- VideoMaskEditor: semi-transparent checker laid over the Pixelate preview. -->
+    <DrawingBrush x:Key="PixelateCheckerBrush" TileMode="Tile" Viewport="0,0,12,12" ViewportUnits="Absolute">
+        <DrawingBrush.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#30FFFFFF" Geometry="M0,0 L6,0 6,6 0,6 Z M6,6 L12,6 12,12 6,12 Z" />
+                <GeometryDrawing Brush="#30000000" Geometry="M6,0 L12,0 12,6 6,6 Z M0,6 L6,6 6,12 0,12 Z" />
+            </DrawingGroup>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
 </ResourceDictionary>

@@ -8,7 +8,7 @@ public sealed record EditorSnapshot(IReadOnlyList<BlurRegion> Regions, Guid? Sel
         new(regions.Select(region => region.Clone()).ToArray(), selectedId);
 
     public string Fingerprint => string.Join("|", Regions.Select(region =>
-        $"{region.Id}:{region.Bounds}:{region.Strength}:{region.TimingMode}:{region.Start.Ticks}:{region.End.Ticks}:{region.Enabled}"));
+        $"{region.Id}:{region.Name}:{region.Style}:{region.Bounds}:{region.Strength}:{region.TimingMode}:{region.Start.Ticks}:{region.End.Ticks}:{region.Enabled}"));
 }
 
 public sealed class UndoRedoService

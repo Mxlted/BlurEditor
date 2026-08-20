@@ -22,16 +22,8 @@ public sealed class FfmpegFilterGraphBuilder
             var cropInputLabel = $"cropin{index}";
             var blurLabel = $"blur{index}";
             var outputLabel = index == enabled.Length - 1 ? "vout" : $"v{index + 1}";
-            var sigma = region.Strength switch
-            {
-                BlurStrength.Low => 8,
-                BlurStrength.Medium => 16,
-                _ => 28
-            };
-            var steps = region.Strength == BlurStrength.High ? 3 : 2;
-
             parts.Add($"[{input}]split=2[{baseLabel}][{cropInputLabel}]");
-            parts.Add($"[{cropInputLabel}]crop={pixels.Width}:{pixels.Height}:{pixels.X}:{pixels.Y},gblur=sigma={sigma}:steps={steps}[{blurLabel}]");
+            parts.Add($"[{cropInputLabel}]crop={pixels.Width}:{pixels.Height}:{pixels.X}:{pixels.Y},{CensorFilter(region, pixels)}[{blurLabel}]");
 
             var enable = string.Empty;
             if (region.TimingMode == MaskTimingMode.CustomRange)
@@ -45,5 +37,32 @@ public sealed class FfmpegFilterGraphBuilder
         }
 
         return string.Join(';', parts);
+    }
+
+    private static string CensorFilter(BlurRegion region, PixelRect pixels)
+    {
+        var factor = region.Strength switch
+        {
+            BlurStrength.Low => 8,
+            BlurStrength.Medium => 16,
+            _ => 28
+        };
+        switch (region.Style)
+        {
+            case CensorStyle.Pixelate:
+            {
+                var smallWidth = Math.Max(2, pixels.Width / factor);
+                var smallHeight = Math.Max(2, pixels.Height / factor);
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"scale={smallWidth}:{smallHeight}:flags=area,scale={pixels.Width}:{pixels.Height}:flags=neighbor");
+            }
+            case CensorStyle.Solid:
+                return "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill";
+            default:
+            {
+                var steps = region.Strength == BlurStrength.High ? 3 : 2;
+                return string.Create(CultureInfo.InvariantCulture, $"gblur=sigma={factor}:steps={steps}");
+            }
+        }
     }
 }

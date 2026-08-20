@@ -4,6 +4,7 @@ namespace BlurEditor.Models;
 
 public enum BlurStrength { Low, Medium, High }
 public enum MaskTimingMode { EntireVideo, CustomRange }
+public enum CensorStyle { Blur, Pixelate, Solid }
 
 public readonly record struct NormalizedRect(double X, double Y, double Width, double Height)
 {
@@ -18,16 +19,19 @@ public readonly record struct NormalizedRect(double X, double Y, double Width, d
 public sealed class BlurRegion : INotifyPropertyChanged
 {
     private NormalizedRect _bounds;
+    private string _name = "Blur";
     private BlurStrength _strength = BlurStrength.High;
+    private CensorStyle _style = CensorStyle.Blur;
     private MaskTimingMode _timingMode;
     private TimeSpan _start;
     private TimeSpan _end;
     private bool _enabled = true;
 
     public Guid Id { get; init; } = Guid.NewGuid();
-    public string Name { get; set; } = "Blur";
+    public string Name { get => _name; set => SetField(ref _name, value ?? string.Empty); }
     public NormalizedRect Bounds { get => _bounds; set => SetField(ref _bounds, value.Clamp()); }
     public BlurStrength Strength { get => _strength; set => SetField(ref _strength, value); }
+    public CensorStyle Style { get => _style; set => SetField(ref _style, value); }
     public MaskTimingMode TimingMode { get => _timingMode; set => SetField(ref _timingMode, value); }
     public TimeSpan Start { get => _start; set => SetField(ref _start, value < TimeSpan.Zero ? TimeSpan.Zero : value); }
     public TimeSpan End { get => _end; set => SetField(ref _end, value < TimeSpan.Zero ? TimeSpan.Zero : value); }
@@ -35,7 +39,13 @@ public sealed class BlurRegion : INotifyPropertyChanged
 
     public BlurRegion Clone() => new()
     {
-        Id = Id, Name = Name, Bounds = Bounds, Strength = Strength, TimingMode = TimingMode,
+        Id = Id, Name = Name, Bounds = Bounds, Strength = Strength, Style = Style, TimingMode = TimingMode,
+        Start = Start, End = End, Enabled = Enabled
+    };
+
+    public BlurRegion CloneWithNewId() => new()
+    {
+        Name = Name + " copy", Bounds = Bounds, Strength = Strength, Style = Style, TimingMode = TimingMode,
         Start = Start, End = End, Enabled = Enabled
     };
 
