@@ -9,9 +9,11 @@
     <AssemblyName>BlurEditor</AssemblyName>
     <RootNamespace>BlurEditor</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Version>0.1.0</Version>
     <Authors>BlurEditor contributors</Authors>
+    <RepositoryUrl>https://github.com/Mxlted/BlurEditor</RepositoryUrl>
     <Description>A fast, local Windows utility for blurring private regions in videos.</Description>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -19,10 +21,13 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="tools\ffmpeg\README.txt">
+    <InternalsVisibleTo Include="BlurEditor.LogicTests" />
+    <Resource Include="Assets\app.ico" />
+    <None Update="tools\ffmpeg\README.txt;tools\ffmpeg\ffmpeg.exe;tools\ffmpeg\ffprobe.exe;tools\ffmpeg\*.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </None>
   </ItemGroup>
 
 </Project>

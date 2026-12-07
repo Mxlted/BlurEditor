@@ -22,16 +22,12 @@ public sealed class HevcNvencEncoder : IVideoEncoder
             ExportQuality.VeryHigh => ("p7", "17", "32"),
             _ => ("p6", "21", "24")
         };
-        Add(arguments, "-c:v", CodecName, "-preset", preset, "-tune", "hq", "-rc", "vbr",
+        FfmpegProcess.Add(arguments, "-c:v", CodecName, "-preset", preset, "-tune", "hq", "-rc", "vbr",
             "-cq", cq, "-b:v", "0", "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", lookAhead);
-        if (metadata.PixelFormat.Contains("10", StringComparison.OrdinalIgnoreCase))
-            Add(arguments, "-pix_fmt", "p010le", "-profile:v", "main10");
+        // Anything deeper than 8 bits (10/12/16-bit planar, p010, deep RGB) is encoded as 10-bit Main10; NVENC has no 12/16-bit HEVC.
+        if (metadata.IsHighBitDepth)
+            FfmpegProcess.Add(arguments, "-pix_fmt", "p010le", "-profile:v", "main10");
         else
-            Add(arguments, "-pix_fmt", "yuv420p", "-profile:v", "main");
-    }
-
-    private static void Add(ICollection<string> destination, params string[] values)
-    {
-        foreach (var value in values) destination.Add(value);
+            FfmpegProcess.Add(arguments, "-pix_fmt", "yuv420p", "-profile:v", "main");
     }
 }

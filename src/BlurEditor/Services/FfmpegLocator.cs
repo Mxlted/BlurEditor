@@ -40,16 +40,24 @@ public sealed class FfmpegLocator
 
     private static FfmpegLocationResult? FromCandidate(string candidate, bool bundled)
     {
-        var fullCandidate = Path.GetFullPath(Environment.ExpandEnvironmentVariables(candidate.Trim('"')));
-        var directory = Directory.Exists(fullCandidate) ? fullCandidate : Path.GetDirectoryName(fullCandidate);
-        if (directory is null) return null;
-        var ffmpeg = Directory.Exists(fullCandidate)
-            ? Path.Combine(directory, "ffmpeg.exe")
-            : fullCandidate;
-        var ffprobe = Path.Combine(directory, "ffprobe.exe");
-        return File.Exists(ffmpeg) && File.Exists(ffprobe)
-            ? new FfmpegLocationResult(new FfmpegInstallation(ffmpeg, ffprobe, bundled), null)
-            : null;
+        try
+        {
+            var fullCandidate = Path.GetFullPath(Environment.ExpandEnvironmentVariables(candidate.Trim('"')));
+            var directory = Directory.Exists(fullCandidate) ? fullCandidate : Path.GetDirectoryName(fullCandidate);
+            if (directory is null) return null;
+            var ffmpeg = Directory.Exists(fullCandidate)
+                ? Path.Combine(directory, "ffmpeg.exe")
+                : fullCandidate;
+            var ffprobe = Path.Combine(directory, "ffprobe.exe");
+            return File.Exists(ffmpeg) && File.Exists(ffprobe)
+                ? new FfmpegLocationResult(new FfmpegInstallation(ffmpeg, ffprobe, bundled), null)
+                : null;
+        }
+        catch
+        {
+            // A malformed override (illegal characters, an unreachable share) is simply "not found".
+            return null;
+        }
     }
 
     private static string? FindOnPath(string executable)

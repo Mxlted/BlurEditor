@@ -17,12 +17,17 @@ namespace BlurEditor;
 
 /// <summary>
 /// Composition root. This file owns construction/wiring, window lifecycle, settings, theme,
-/// file open + recent files, drag/drop and keyboard routing. Playback, mask editing and export
-/// live in the sibling partial files (MainWindow.Playback.cs, MainWindow.Masks.cs, MainWindow.Export.cs).
+/// file open + recent files, drag/drop and keyboard routing. Playback, mask editing, clip editing and export
+/// live in the sibling partial files (MainWindow.Playback.cs, MainWindow.Masks.cs, MainWindow.Clip.cs, MainWindow.Export.cs).
 /// </summary>
 public partial class MainWindow : Window
 {
-    private const int MaxRecentFiles = 8;
+    private const string AppTitle = "BlurEditor";
+    public const double MaskRowHeight = 34;
+    private const double RecentMenuItemMaxWidth = 360;
+    private static readonly TimeSpan PlaybackTickInterval = TimeSpan.FromMilliseconds(1000d / 30);
+    private static readonly TimeSpan PreviewOpenTimeout = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan StatusErrorResetDelay = TimeSpan.FromSeconds(6);
 
     private readonly AppSettings _settings;
     private readonly string? _initialPath;
@@ -30,6 +35,9 @@ public partial class MainWindow : Window
     private readonly UndoRedoService _history = new();
     private readonly FfmpegLocator _locator = new();
     private readonly DispatcherTimer _playbackTimer;
+    private readonly DispatcherTimer _statusResetTimer;
+    // Services replaced by an FFmpeg-path change are kept alive (media may still be playing a proxy they made) and disposed at close.
+    private readonly List<PreviewProxyService> _retiredProxyServices = [];
     private FfmpegInstallation? _ffmpeg;
     private NvencStatus? _nvencStatus;
     private PreviewProxyService? _proxyService;
@@ -37,6 +45,12 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _exportCancellation;
     private EditorSnapshot? _pendingEdit;
     private bool _proxyAttempted;
+    private bool _proxyInProgress;
+    private bool _openingVideo;
+    private bool _closing;
+    // True after Tab navigation until the next mouse press: a button reached by keyboard keeps Space (Windows convention),
+    // a button that was just clicked does not (Space must still play/pause).
+    private bool _keyboardNavigating;
     private string? _completedOutput;
 
     public MainWindow(AppSettings settings, string? initialPath)
@@ -54,8 +68,21 @@ public partial class MainWindow : Window
         VideoEditor.MediaOpened += (_, _) => OnPreviewOpened();
         VideoEditor.MediaFailed += VideoEditor_MediaFailed;
         VideoEditor.PlaybackEnded += (_, _) => OnPlaybackEnded();
+        Timeline.ScrubStarted += Timeline_ScrubStarted;
+        Timeline.ScrubCompleted += Timeline_ScrubCompleted;
         VideoEditor.RegionDoubleClicked += (_, region) => { _session.SelectedRegion = region; Inspector.FocusName(); };
         _session.PropertyChanged += Session_PropertyChanged;
+        PreviewMouseDown += (_, _) => _keyboardNavigating = false;
+        _session.Regions.CollectionChanged += (_, _) =>
+        {
+            Inspector.HasMasks = _session.Regions.Count > 0;
+            // Reserve up to three full rows above the inspector. Larger lists scroll independently.
+            MaskList.Height = Math.Min(3, _session.Regions.Count) * MaskRowHeight;
+        };
+        _session.Clip.Changed += Clip_Changed;
+        _history.Changed += (_, _) => RefreshHistoryButtons();
+        StartView.SetRecentFiles(settings.RecentFiles);
+        ThemeService.Changed += ApplyWindowChrome;
 
         Width = Math.Max(MinWidth, settings.WindowWidth);
         Height = Math.Max(MinHeight, settings.WindowHeight);
@@ -67,43 +94,78 @@ public partial class MainWindow : Window
         }
         if (settings.WindowMaximized) WindowState = WindowState.Maximized;
 
-        _playbackTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(50) };
+        _playbackTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = PlaybackTickInterval };
         _playbackTimer.Tick += (_, _) => PlaybackTick();
+        _statusResetTimer = new DispatcherTimer { Interval = StatusErrorResetDelay };
+        _statusResetTimer.Tick += (_, _) => { _statusResetTimer.Stop(); StatusText.SetResourceReference(TextBlock.ForegroundProperty, "MutedTextBrush"); };
         SyncQualityMenu();
         SyncSelectionUi();
+        RefreshHistoryButtons();
+        RefreshExportAvailability();
     }
+
+    private bool IsExporting => _exportCancellation is not null;
 
     // ---------------------------------------------------------------- lifecycle
 
+    /// <summary>The title-bar chrome needs the HWND, which exists from SourceInitialized on — applying it in Loaded flashes a light caption first.</summary>
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        ApplyWindowChrome();   // immersive-dark flag before the first paint (no light caption flash)
+    }
+
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        ApplyWindowChrome();   // DWM ignores caption/border colours set before the window is composed
+    }
+
+    private void ApplyWindowChrome() => WindowChromeService.Apply(this, ThemeService.CurrentIsDark);
+
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
-        WindowChromeService.Apply(this, ThemeService.IsDark(_settings.Theme));
         _playbackTimer.Start();
         AppLogger.Info($"BlurEditor {Assembly.GetExecutingAssembly().GetName().Version} started");
         await InitializeToolsAsync();
-        if (!string.IsNullOrWhiteSpace(_initialPath) && File.Exists(_initialPath)) await OpenVideoAsync(_initialPath);
+        if (_closing) return;
+        if (string.IsNullOrWhiteSpace(_initialPath)) return;
+        if (File.Exists(_initialPath)) await OpenVideoAsync(_initialPath);
+        else ShowError("Could not open video", "The file passed on the command line does not exist.", _initialPath);
     }
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
-        if (_exportCancellation is not null)
+        if (IsExporting)
         {
+            if (_closeAfterExport) { e.Cancel = true; return; }
             var result = MessageBox.Show(this, "Export is in progress. Closing will cancel the export. Continue?",
                 "Export in progress", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-            if (result != MessageBoxResult.Yes)
+            if (result != MessageBoxResult.Yes) { e.Cancel = true; return; }
+            // The encoder can finish while the confirmation dialog runs its nested message loop.
+            if (IsExporting)
             {
                 e.Cancel = true;
-                return;
+                _closeAfterExport = true;
+                RequestExportCancellation();
+                return; // ExportAsync closes the window once FFmpeg and the staging file are released.
             }
         }
 
-        _openCancellation?.Cancel();
+        _closing = true;
+        ThemeService.Changed -= ApplyWindowChrome;
+        CancelOpenRequest();
         _exportCancellation?.Cancel();
         _playbackTimer.Stop();
-        VideoEditor.Pause();
-        // The proxy service is disposed only here, at app close, so a proxy that is still playing is never deleted mid-session.
+        _pendingSeek = null;
+        _statusResetTimer.Stop();
+        // Release the media file first: a proxy that is still open in the MediaElement cannot be deleted.
+        VideoEditor.ClearMedia();
+        // Proxy services are disposed only here, at app close, so a proxy that is still playing is never deleted mid-session.
         _proxyService?.Dispose();
         _proxyService = null;
+        foreach (var retired in _retiredProxyServices) retired.Dispose();
+        _retiredProxyServices.Clear();
 
         var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
         _settings.WindowLeft = bounds.Left;
@@ -116,60 +178,85 @@ public partial class MainWindow : Window
 
     private async Task InitializeToolsAsync()
     {
-        ExportButton.IsEnabled = false;
-        NvencText.Text = "Checking encoder…";
-        NvencDot.Fill = FindBrush("MutedTextBrush");
+        _nvencStatus = null;
+        SetEncoderStatus("Checking encoder…", "MutedTextBrush");
         var location = _locator.Locate(_settings.FfmpegOverride);
         if (!location.Success)
         {
             _ffmpeg = null;
-            _nvencStatus = null;
-            NvencText.Text = "FFmpeg missing";
-            NvencDot.Fill = FindBrush("DangerBrush");
-            ShowError("FFmpeg is required", location.Error!, string.Empty);
+            SetEncoderStatus("FFmpeg missing", "DangerBrush");
+            ShowError("FFmpeg is required", location.Error!, string.Empty, showMediaSettings: true);
+            RefreshExportAvailability();
             return;
         }
 
         var installation = location.Installation!;
         _ffmpeg = installation;
-        // Swap the service without disposing the previous one: media (possibly a proxy it created) may still be open.
+        RefreshExportAvailability();
+        if (_proxyService is not null && !string.Equals(_proxyService.FfmpegPath, installation.FfmpegPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _retiredProxyServices.Add(_proxyService);
+            _proxyService = null;
+        }
         _proxyService ??= new PreviewProxyService(installation);
-        if (!string.Equals(_proxyService.FfmpegPath, installation.FfmpegPath, StringComparison.OrdinalIgnoreCase))
-            _proxyService = new PreviewProxyService(installation);
         AppLogger.Info($"Using FFmpeg: {installation.FfmpegPath} (bundled={installation.IsBundled})");
+        NvencStatus status;
         try
         {
-            _nvencStatus = await new NvencCapabilityService(installation).CheckAsync();
-            NvencText.Text = _nvencStatus.Summary;
-            NvencDot.Fill = FindBrush(_nvencStatus.Available ? "SuccessBrush" : "DangerBrush");
-            if (!_nvencStatus.Available)
-                ShowError("NVIDIA HEVC unavailable", _nvencStatus.Summary, _nvencStatus.Details);
+            status = await new NvencCapabilityService(installation).CheckAsync();
         }
         catch (Exception exception)
         {
-            _nvencStatus = new NvencStatus(false, "Encoder check failed", exception.ToString());
-            NvencText.Text = _nvencStatus.Summary;
-            NvencDot.Fill = FindBrush("DangerBrush");
+            status = new NvencStatus(false, "Encoder check failed", exception.ToString());
         }
+        // A newer Settings change may have started a check of a different installation.
+        if (_closing || !ReferenceEquals(_ffmpeg, installation)) return;
+        ApplyEncoderStatus(status);
         RefreshExportAvailability();
+    }
+
+    private void ApplyEncoderStatus(NvencStatus status)
+    {
+        _nvencStatus = status;
+        SetEncoderStatus(status.Summary, status.Available ? "SuccessBrush" : "DangerBrush");
+        if (!status.Available)
+            ShowError("NVIDIA HEVC unavailable", status.Summary, status.Details, showMediaSettings: true);
+        else if (ErrorPanel.Visibility == Visibility.Visible && ConfigureToolsButton.Visibility == Visibility.Visible)
+            HideExportPanel();
+    }
+
+    /// <summary>The encoder pill: a resource *reference* for the dot so a theme swap recolours it too. (Shapes is not imported: its Path would clash with System.IO.Path.)</summary>
+    private void SetEncoderStatus(string text, string brushKey)
+    {
+        NvencText.Text = text;
+        NvencDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brushKey);
     }
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
         var oldPath = _settings.FfmpegOverride;
         var dialog = new SettingsWindow(_settings) { Owner = this };
+        if (ReferenceEquals(sender, ConfigureToolsButton))
+            dialog.Loaded += (_, _) => dialog.FocusMediaTools();
         if (dialog.ShowDialog() != true) return;
-        ThemeService.Apply(_settings.Theme);
-        WindowChromeService.Apply(this, ThemeService.IsDark(_settings.Theme));
+        ThemeService.Apply(_settings.Theme);   // raises ThemeService.Changed → ApplyWindowChrome
         VideoEditor.DefaultStrength = _settings.DefaultBlurStrength;
         SyncQualityMenu();
-        if (!string.Equals(oldPath, _settings.FfmpegOverride, StringComparison.OrdinalIgnoreCase)) await InitializeToolsAsync();
+        if (_ffmpeg is null || _nvencStatus is { Available: false } ||
+            !string.Equals(oldPath, _settings.FfmpegOverride, StringComparison.OrdinalIgnoreCase))
+            await InitializeToolsAsync();
     }
 
     // ---------------------------------------------------------------- open + recent files
 
     private async void Open_Click(object sender, RoutedEventArgs e)
     {
+        // Reached by Ctrl+O as well as the button, so the guard lives here and not on the button state.
+        if (IsExporting)
+        {
+            SetStatus("An export is already running");
+            return;
+        }
         var dialog = new OpenFileDialog
         {
             Title = "Open a video",
@@ -182,45 +269,62 @@ public partial class MainWindow : Window
 
     private async Task OpenVideoAsync(string path)
     {
+        if (_closing) return;
         // Open/Recent are disabled during an export, but drag & drop is not: loading another video mid-export
         // would clear the masks and re-point the progress callback at a different duration.
-        if (_exportCancellation is not null)
+        if (IsExporting)
         {
-            StatusText.Text = "Finish or cancel the export before opening another video";
+            SetStatus("Finish or cancel the export before opening another video");
             return;
         }
-        if (_ffmpeg is null)
+        if (_ffmpeg is null || _proxyService is not { } previewService)
         {
-            ShowError("FFmpeg is required", "Install FFmpeg and ffprobe or configure their folder in Settings.", string.Empty);
+            ShowError("FFmpeg is required", "Choose the folder containing ffmpeg.exe and ffprobe.exe.", string.Empty, showMediaSettings: true);
             return;
         }
-        if (_session.Regions.Count > 0 && !string.Equals(_session.Video?.Path, path, StringComparison.OrdinalIgnoreCase))
+        var hasWork = _session.Regions.Count > 0 || ClipModel.HasEdits || ClipModel.HasCuts || _history.CanUndo || _history.CanRedo;
+        if (hasWork)
         {
-            var choice = MessageBox.Show(this, "Opening another video will clear the current blur masks. Continue?",
-                "Open another video", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            var choice = MessageBox.Show(this, "Opening this video will discard the current masks, trim, cuts and edit history. Continue?",
+                "Replace current edit?", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (choice != MessageBoxResult.Yes) return;
         }
 
-        _openCancellation?.Cancel();
-        _openCancellation = new CancellationTokenSource();
-        var token = _openCancellation.Token;
+        VideoEditor.CancelInteraction();
+        _scrubbing = false;
+        _resumeAfterScrub = false;
+        _pendingSeek = null;
+        CancelOpenRequest();
+        var request = new CancellationTokenSource();
+        _openCancellation = request;
+        var token = request.Token;
+        _openingVideo = true;
+        RefreshExportAvailability();
+        _proxyInProgress = false;
         VideoEditor.Pause();
         VideoEditor.ShowBusy("Reading video details…");
         OpenButton.IsEnabled = false;
         RecentButton.IsEnabled = false;
-        StatusText.Text = "Opening video…";
-        DismissError_Click(this, new RoutedEventArgs());
+        SetStatus("Opening video…");
+        HideExportPanel();
         try
         {
             var fullPath = Path.GetFullPath(path);
             var metadata = await new FfprobeService(_ffmpeg).ProbeAsync(fullPath, token);
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_openCancellation, request)) return;
+            VideoEditor.ClearMedia();
+            _hadExportableWork = false;   // a fresh session is not a "work removed" transition
             _session.Load(metadata);
+            EditMode.IsChecked = true;
             _history.Clear();
             _pendingEdit = null;
             _proxyAttempted = false;
             VideoEditor.DefaultStrength = _settings.DefaultBlurStrength;
+            _syncingSlider = true;
             SeekSlider.Maximum = Math.Max(0.001, metadata.Duration.TotalSeconds);
             SeekSlider.Value = 0;
+            _syncingSlider = false;
             Timeline.Duration = metadata.Duration;
             Timeline.Position = TimeSpan.Zero;
             Inspector.Duration = metadata.Duration;
@@ -228,28 +332,57 @@ public partial class MainWindow : Window
             DurationText.Text = Timecode.Format(metadata.Duration);
             CurrentTimeText.Text = Timecode.Format(TimeSpan.Zero);
             FileNameText.Text = Path.GetFileName(fullPath);
-            MetadataText.Text = $"{metadata.ResolutionLabel}  ·  {metadata.FrameRateLabel}  ·  {metadata.VideoCodec.ToUpperInvariant()}  ·  {(metadata.HasAudio ? metadata.AudioCodec!.ToUpperInvariant() : "NO AUDIO")}";
-            VideoEditor.LoadMedia(fullPath);
+            MetadataText.Text = $"{metadata.ResolutionLabel}  ·  {metadata.FrameRateLabel}  ·  {metadata.VideoCodec.ToUpperInvariant()}  ·  {metadata.AudioLabel}";
+            UpdateWindowTitle();
             if (_settings.RememberFolders) _settings.LastOpenDirectory = Path.GetDirectoryName(fullPath);
             AddRecentFile(fullPath);
-            StatusText.Text = "Drag on the video to add a blur";
+            SetStatus("Drag on the video to add a blur");
             SyncSelectionUi();
             RefreshExportAvailability();
-            _ = WatchPreviewOpenAsync(token);
+#if DEBUG
+            SeedSmokeSession();
+#endif
+            if (metadata.HasMultipleVideoStreams)
+            {
+                // MediaElement cannot select a stream. Use the same picture that the export filters will receive.
+                _ = PreparePreviewProxyAsync(metadata, previewService, request);
+            }
+            else
+            {
+                VideoEditor.LoadMedia(fullPath);
+                _ = WatchPreviewOpenAsync(token);
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)
         {
+            if (!ReferenceEquals(_openCancellation, request)) return;
             VideoEditor.HideBusy();
             ShowError("Could not open video", exception.Message, exception.ToString());
             AppLogger.Error("Open failed", exception);
         }
         finally
         {
-            OpenButton.IsEnabled = true;
-            RecentButton.IsEnabled = true;
+            if (ReferenceEquals(_openCancellation, request))
+            {
+                _openingVideo = false;
+                OpenButton.IsEnabled = true;
+                RecentButton.IsEnabled = true;
+                RefreshExportAvailability();
+            }
         }
     }
+
+    private void CancelOpenRequest()
+    {
+        var request = _openCancellation;
+        _openCancellation = null;
+        request?.Cancel();
+        request?.Dispose();
+    }
+
+    private void UpdateWindowTitle() =>
+        Title = _session.Video is { } video ? $"{Path.GetFileName(video.Path)} — {AppTitle}" : AppTitle;
 
     /// <summary>
     /// MediaElement occasionally raises neither MediaOpened nor MediaFailed. Don't leave the busy overlay up forever:
@@ -257,31 +390,44 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task WatchPreviewOpenAsync(CancellationToken token)
     {
-        try { await Task.Delay(TimeSpan.FromSeconds(12), token); }
+        try { await Task.Delay(PreviewOpenTimeout, token); }
         catch (OperationCanceledException) { return; }
-        if (VideoEditor.IsMediaOpened || _session.Video is null) return;
+        if (token.IsCancellationRequested || _closing || VideoEditor.IsMediaOpened || _session.Video is null || _proxyInProgress) return;
         AppLogger.Info("Preview did not open in time; falling back.");
-        await HandlePreviewFailureAsync("The Windows media pipeline raised neither MediaOpened nor MediaFailed within 12 seconds.");
+        await HandlePreviewFailureAsync($"The Windows media pipeline raised neither MediaOpened nor MediaFailed within {PreviewOpenTimeout.TotalSeconds:0} seconds.");
     }
 
     private void AddRecentFile(string fullPath)
     {
         _settings.RecentFiles.RemoveAll(existing => string.Equals(existing, fullPath, StringComparison.OrdinalIgnoreCase));
         _settings.RecentFiles.Insert(0, fullPath);
-        if (_settings.RecentFiles.Count > MaxRecentFiles)
-            _settings.RecentFiles.RemoveRange(MaxRecentFiles, _settings.RecentFiles.Count - MaxRecentFiles);
-        SettingsService.Save(_settings);
+        if (_settings.RecentFiles.Count > AppSettings.MaxRecentFiles)
+            _settings.RecentFiles.RemoveRange(AppSettings.MaxRecentFiles, _settings.RecentFiles.Count - AppSettings.MaxRecentFiles);
+        SaveRecentFiles();
     }
 
     private void RemoveRecentFile(string path)
     {
         if (_settings.RecentFiles.RemoveAll(existing => string.Equals(existing, path, StringComparison.OrdinalIgnoreCase)) > 0)
-            SettingsService.Save(_settings);
+            SaveRecentFiles();
+    }
+
+    private void ClearRecent_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.RecentFiles.Clear();
+        SaveRecentFiles();
+        SetStatus("Recent videos cleared");
+    }
+
+    private void SaveRecentFiles()
+    {
+        StartView.SetRecentFiles(_settings.RecentFiles);
+        SettingsService.Save(_settings);
     }
 
     private void Recent_Click(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { PlacementTarget = RecentButton, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var menu = new ContextMenu { PlacementTarget = RecentButton, Placement = PlacementMode.Bottom };
         if (_settings.RecentFiles.Count == 0)
         {
             menu.Items.Add(new MenuItem { Header = "No recent files", IsEnabled = false });
@@ -293,7 +439,7 @@ public partial class MainWindow : Window
                 // Header is a TextBlock so underscores in file names are not treated as access keys.
                 var item = new MenuItem
                 {
-                    Header = new TextBlock { Text = Path.GetFileName(path), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 360 },
+                    Header = new TextBlock { Text = Path.GetFileName(path), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = RecentMenuItemMaxWidth },
                     ToolTip = path,
                     Tag = path
                 };
@@ -301,8 +447,8 @@ public partial class MainWindow : Window
                 menu.Items.Add(item);
             }
             menu.Items.Add(new Separator());
-            var clear = new MenuItem { Header = "Clear recent" };
-            clear.Click += (_, _) => { _settings.RecentFiles.Clear(); SettingsService.Save(_settings); StatusText.Text = "Recent files cleared"; };
+            var clear = new MenuItem { Header = "Clear recent videos" };
+            clear.Click += ClearRecent_Click;
             menu.Items.Add(clear);
         }
         menu.IsOpen = true;
@@ -310,11 +456,17 @@ public partial class MainWindow : Window
 
     private async void RecentItem_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not MenuItem { Tag: string path }) return;
+        if (sender is MenuItem { Tag: string path }) await OpenRecentAsync(path);
+    }
+
+    private async void StartView_RecentRequested(object? sender, string path) => await OpenRecentAsync(path);
+
+    private async Task OpenRecentAsync(string path)
+    {
         if (!File.Exists(path))
         {
             RemoveRecentFile(path);
-            StatusText.Text = $"{Path.GetFileName(path)} is no longer available — removed from recent files";
+            SetStatus($"{Path.GetFileName(path)} is no longer available — removed from recent files", isError: true);
             return;
         }
         await OpenVideoAsync(path);
@@ -330,36 +482,53 @@ public partial class MainWindow : Window
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = !IsExporting && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     // ---------------------------------------------------------------- keyboard routing
 
     /// <summary>Tab/Shift+Tab cycle masks only while focus is inside the stage or the mask list, never from other controls.</summary>
-    private bool CanCycleMasksWithTab => VideoEditor.IsKeyboardFocusWithin || MaskList.IsKeyboardFocusWithin;
+    private bool CanCycleMasksWithTab => _session.Regions.Count > 0 && (VideoEditor.IsKeyboardFocusWithin || MaskList.IsKeyboardFocusWithin);
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (Keyboard.FocusedElement is TextBox or ComboBox or PasswordBox) return;
+        var focused = Keyboard.FocusedElement;
+        if (focused is TextBox or ComboBox or PasswordBox or ComboBoxItem) return;
+        if (IsInsideOpenDropDown(focused as DependencyObject)) return;
         var modifiers = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
 
         // Alt combinations belong to Windows (Alt+Space opens the system menu, Alt+F4 closes) — never to editing.
         if (modifiers.HasFlag(ModifierKeys.Alt)) return;
-        // A focused check box or segmented radio owns Space (toggle) and the arrows (group navigation).
-        if (Keyboard.FocusedElement is ToggleButton && modifiers == ModifierKeys.None &&
-            key is Key.Space or Key.Left or Key.Right or Key.Up or Key.Down) return;
+        var plain = modifiers == ModifierKeys.None;
+        // A focused button activates with Space; a check box or segmented radio also owns the arrows (group navigation);
+        // a focused slider (inspector strength) keeps the arrows and Home/End for its own value.
+        if (key == Key.Tab) _keyboardNavigating = true;
+        if (plain && key == Key.Space && focused is ButtonBase && (focused is ToggleButton || _keyboardNavigating)) return;
+        if (plain && focused is ToggleButton && key is Key.Left or Key.Right or Key.Up or Key.Down) return;
+        if (plain && focused is Slider && key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End) return;
 
+        // Clipboard and transport work at all times — while exporting and while a drag is live.
+        if (modifiers == ModifierKeys.Control && key == Key.C) { CopyCurrentTimecode(); e.Handled = true; return; }
+        if (_session.HasVideo && HandlePlaybackKey(key, modifiers)) { e.Handled = true; return; }
+
+        // Escape aborts a live stage drag; every other editing shortcut is ignored until the gesture (stage, timeline,
+        // inspector slider — anything holding a pending snapshot or the mouse) has finished, or history would be corrupted.
+        if (plain && key == Key.Escape && VideoEditor.IsInteracting) { VideoEditor.CancelInteraction(); e.Handled = true; return; }
+        if (_pendingEdit is not null || VideoEditor.IsInteracting || Mouse.Captured is not null) return;
+
+        // Open/export reach their handlers even during an export: they refuse with a status message instead of silence.
         if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.E) { _ = QuickExportAsync(); e.Handled = true; return; }
-        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Z) { Redo(); e.Handled = true; return; }
         if (modifiers == ModifierKeys.Control && key == Key.O) { Open_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
         if (modifiers == ModifierKeys.Control && key is Key.E or Key.S) { Export_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
+        if (IsExporting) return;
+
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Z) { Redo(); e.Handled = true; return; }
         if (modifiers == ModifierKeys.Control && key == Key.Z) { Undo(); e.Handled = true; return; }
         if (modifiers == ModifierKeys.Control && key == Key.Y) { Redo(); e.Handled = true; return; }
         if (modifiers == ModifierKeys.Control && key == Key.D) { DuplicateSelectedMask(); e.Handled = true; return; }
-        if (modifiers == ModifierKeys.Control && key == Key.C) { CopyCurrentTimecode(); e.Handled = true; return; }
-        if (modifiers == ModifierKeys.None && key == Key.F2)
+        if (plain && key == Key.F2)
         {
             if (_session.SelectedRegion is not null) Inspector.FocusName();
             e.Handled = true;
@@ -381,31 +550,69 @@ public partial class MainWindow : Window
             return;
         }
 
-        var seekAmount = modifiers.HasFlag(ModifierKeys.Control)
-            ? TimeSpan.FromSeconds(1 / Math.Max(1, _session.Video?.FrameRate ?? 30))
-            : modifiers.HasFlag(ModifierKeys.Shift) ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(1);
-        // Seeking accepts Shift (5 s) and Ctrl (one frame); every other shortcut below is unmodified only.
-        var plain = modifiers == ModifierKeys.None;
         switch (key)
         {
-            case Key.Space when plain: TogglePlayback(); e.Handled = true; break;
-            case Key.Left: SeekBy(-seekAmount); e.Handled = true; break;
-            case Key.Right: SeekBy(seekAmount); e.Handled = true; break;
-            case Key.Home when plain: SeekTo(TimeSpan.Zero); e.Handled = true; break;
-            case Key.End when plain: SeekTo(_session.Video!.Duration); e.Handled = true; break;
+            // A selected clip segment takes Delete; otherwise Delete removes the selected mask as before.
+            case Key.Delete or Key.Back when plain && Timeline.SelectedClipSegment is not null: DeleteOrRestoreSelectedSegment(); e.Handled = true; break;
             case Key.Delete or Key.Back when plain: DeleteSelectedMask(); e.Handled = true; break;
-            case Key.Escape when plain: _session.SelectedRegion = null; e.Handled = true; break;
-            case Key.B when plain: VideoEditor.Focus(); StatusText.Text = "Blur tool active — drag on the video"; e.Handled = true; break;
+            case Key.Escape when plain: _session.SelectedRegion = null; Timeline.SelectedSegment = null; e.Handled = true; break;
+            case Key.C when plain: CutAtPlayhead(); e.Handled = true; break;
+            case Key.OemOpenBrackets when plain: SetTrimStartToPlayhead(); e.Handled = true; break;
+            case Key.OemCloseBrackets when plain: SetTrimEndToPlayhead(); e.Handled = true; break;
+            case Key.B when plain: EditMode.IsChecked = true; VideoEditor.Focus(); SetStatus("Drag on the video to draw a mask"); e.Handled = true; break;
+            case Key.P when plain:
+                if (VideoEditor.CleanPreview) EditMode.IsChecked = true; else PreviewMode.IsChecked = true;
+                VideoEditor.Focus();
+                e.Handled = true;
+                break;
             case Key.I when plain: SetSelectedStart(); e.Handled = true; break;
             case Key.O when plain: SetSelectedEnd(); e.Handled = true; break;
             case Key.Tab when modifiers == ModifierKeys.Shift && CanCycleMasksWithTab: SelectPreviousMask(); e.Handled = true; break;
-            case Key.Tab when modifiers == ModifierKeys.None && CanCycleMasksWithTab: SelectNextMask(); e.Handled = true; break;
+            case Key.Tab when plain && CanCycleMasksWithTab: SelectNextMask(); e.Handled = true; break;
         }
     }
 
-    // ---------------------------------------------------------------- helpers
+    /// <summary>Space, arrows (plain 1 s, Shift 5 s, Ctrl one frame), Home and End. Ctrl+Shift+arrows are a nudge, not a seek.</summary>
+    private bool HandlePlaybackKey(Key key, ModifierKeys modifiers)
+    {
+        var plain = modifiers == ModifierKeys.None;
+        var seekModifier = modifiers is ModifierKeys.None or ModifierKeys.Shift or ModifierKeys.Control;
+        var seekAmount = SeekStep(modifiers);
+        switch (key)
+        {
+            case Key.Space when plain: TogglePlayback(); return true;
+            case Key.Left when seekModifier: SeekBy(-seekAmount); return true;
+            case Key.Right when seekModifier: SeekBy(seekAmount); return true;
+            case Key.Home when plain: SeekTo(TimeSpan.Zero); return true;
+            case Key.End when plain: SeekTo(_session.Video!.Duration); return true;
+            default: return false;
+        }
+    }
 
-    private Brush FindBrush(string name) => (Brush)FindResource(name);
+    /// <summary>An open combo dropdown owns Space/Escape/arrows; its items live in a popup, so walk the logical tree too.</summary>
+    private static bool IsInsideOpenDropDown(DependencyObject? element)
+    {
+        for (var current = element; current is not null; current = LogicalTreeHelper.GetParent(current) ?? VisualTreeHelper.GetParent(current))
+            if (current is ComboBox { IsDropDownOpen: true }) return true;
+        return false;
+    }
+
+    // ---------------------------------------------------------------- status line
+
+    /// <summary>Single writer for the status line. Errors turn red and fade back to muted after a few seconds.</summary>
+    private void SetStatus(string text, bool isError = false)
+    {
+        _statusResetTimer.Stop();
+        StatusText.Text = text;
+        StatusText.SetResourceReference(TextBlock.ForegroundProperty, isError ? "DangerBrush" : "MutedTextBrush");
+        if (isError) _statusResetTimer.Start();
+    }
+
+    /// <summary>Shows a recoverable UI fault in the status line (already logged by App).</summary>
+    public void ReportNonFatalError(Exception exception) =>
+        SetStatus($"Something went wrong ({exception.GetType().Name}) — details in the local log", isError: true);
+
+    // ---------------------------------------------------------------- helpers
 
     private static bool IsOnScreen(double left, double top) =>
         left >= SystemParameters.VirtualScreenLeft - 100 && left < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth &&
@@ -419,13 +626,39 @@ public partial class MainWindow : Window
         Process.Start(start);
     }
 
-    /// <summary>Shows a recoverable UI fault in the status line (already logged by App).</summary>
-    public void ReportNonFatalError(Exception exception)
+#if DEBUG
+    /// <summary>
+    /// Visual-test seed, Debug builds only. Automated screenshots cannot synthesise mouse drags, so with
+    /// <c>BLUREDITOR_SMOKE=1</c> every opened video gets a representative session: three masks (one per style, one
+    /// disabled, one with a custom range), a cut, and a selection. History is cleared so the seed is not undoable.
+    /// </summary>
+    private void SeedSmokeSession()
     {
-        StatusText.Text = $"Something went wrong ({exception.GetType().Name}) — details in the local log";
-        StatusText.Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush");
-        var reset = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
-        reset.Tick += (_, _) => { reset.Stop(); StatusText.SetResourceReference(ForegroundProperty, "MutedTextBrush"); };
-        reset.Start();
+        if (Environment.GetEnvironmentVariable("BLUREDITOR_SMOKE") != "1" || _session.Video is not { } video) return;
+        var duration = video.Duration;
+
+        var blur = _session.AddRegion(new NormalizedRect(0.10, 0.12, 0.28, 0.30), BlurStrength.High);
+        blur.Name = "Blur 1";
+        blur.Style = CensorStyle.Blur;
+
+        var pixelate = _session.AddRegion(new NormalizedRect(0.55, 0.50, 0.25, 0.25), BlurStrength.Custom);
+        pixelate.Name = "Blur 2";
+        pixelate.Style = CensorStyle.Pixelate;
+        pixelate.CustomStrength = 40;
+        pixelate.SetRange(TimeSpan.FromSeconds(1).Clamp(TimeSpan.Zero, duration), TimeSpan.FromSeconds(3).Clamp(TimeSpan.Zero, duration));
+        pixelate.TimingMode = MaskTimingMode.CustomRange;
+
+        var solid = _session.AddRegion(new NormalizedRect(0.40, 0.70, 0.18, 0.15), BlurStrength.High);
+        solid.Name = "Blur 3";
+        solid.Style = CensorStyle.Solid;
+        solid.SolidColor = 0x2266AA;
+        solid.Enabled = false;
+
+        var cut = TimeSpan.FromSeconds(2);
+        if (ClipModel.CanCutAt(cut)) ClipModel.AddCut(cut);
+        _session.SelectedRegion = pixelate;
+        _history.Clear();
+        AppLogger.Info("BLUREDITOR_SMOKE: seeded the session for visual tests");
     }
+#endif
 }

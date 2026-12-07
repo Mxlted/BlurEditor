@@ -1,30 +1,62 @@
 <UserControl x:Class="BlurEditor.Controls.MaskTimeline"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:BlurEditor.Controls"
+             x:Name="TimelineControl"
              Focusable="False" SnapsToDevicePixels="True" UseLayoutRounding="True"
              Background="{DynamicResource SurfaceBrush}">
+    <UserControl.Resources><GridLength x:Key="TrackLabelWidth">124</GridLength></UserControl.Resources>
     <Grid x:Name="Root" ClipToBounds="True">
+        <Grid.ColumnDefinitions><ColumnDefinition x:Name="LabelColumn" Width="{StaticResource TrackLabelWidth}" /><ColumnDefinition /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Canvas x:Name="Ruler" Grid.Row="0" Height="18" Background="Transparent" Cursor="Hand"
+        <TextBlock Text="Source time" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" Margin="2,0,10,0" />
+        <Canvas x:Name="Ruler" Grid.Column="1" Grid.Row="0" Height="19" Background="Transparent" Cursor="Hand"
                 MouseLeftButtonDown="Ruler_MouseLeftButtonDown"
                 MouseMove="Ruler_MouseMove"
-                MouseLeftButtonUp="Ruler_MouseLeftButtonUp" />
+                MouseLeftButtonUp="Ruler_MouseLeftButtonUp"
+                LostMouseCapture="Ruler_LostMouseCapture" />
 
-        <ScrollViewer x:Name="LaneScroller" Grid.Row="1" MaxHeight="102"
+        <!-- Clip strip: the whole video as one bar with trim handles, cut markers and removed segments. -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,8,0">
+            <TextBlock Text="&#xE714;" FontFamily="Segoe Fluent Icons" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource MutedTextBrush}" />
+            <TextBlock Text="Video" FontWeight="SemiBold" FontSize="12" />
+        </StackPanel>
+        <Canvas x:Name="ClipStrip" Grid.Column="1" Grid.Row="1" HorizontalAlignment="Left" Height="24" Background="Transparent" Margin="0,2,0,2"
+                MouseLeftButtonDown="ClipStrip_MouseLeftButtonDown"
+                MouseMove="ClipStrip_MouseMove"
+                MouseLeftButtonUp="ClipStrip_MouseLeftButtonUp"
+                LostMouseCapture="ClipStrip_LostMouseCapture" />
+
+        <ScrollViewer x:Name="LaneScroller" Grid.Row="2" Grid.ColumnSpan="2" MaxHeight="96"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       Padding="0" BorderThickness="0" Background="Transparent">
-            <Canvas x:Name="Lanes" Background="Transparent" Height="18"
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="{StaticResource TrackLabelWidth}" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                <ItemsControl ItemsSource="{Binding Regions, ElementName=TimelineControl}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Click="TrackLabel_Click" Height="{x:Static local:MaskTimeline.LaneHeight}" MinHeight="0"
+                                    Padding="2,0,8,0" HorizontalContentAlignment="Stretch" BorderThickness="0" Background="Transparent"
+                                    AutomationProperties.Name="{Binding Name}" ToolTip="{Binding Name}">
+                                <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Canvas x:Name="Lanes" Grid.Column="1" HorizontalAlignment="Left" Background="Transparent"
                     MouseLeftButtonDown="Lanes_MouseLeftButtonDown"
                     MouseMove="Lanes_MouseMove"
                     MouseLeftButtonUp="Lanes_MouseLeftButtonUp"
                     LostMouseCapture="Lanes_LostMouseCapture" />
+            </Grid>
         </ScrollViewer>
 
-        <Canvas x:Name="PlayheadLayer" Grid.Row="0" Grid.RowSpan="2" IsHitTestVisible="False">
+        <Canvas x:Name="PlayheadLayer" Grid.Column="1" Grid.Row="0" Grid.RowSpan="3" IsHitTestVisible="False">
             <Rectangle x:Name="Playhead" Width="2" Fill="{DynamicResource DangerBrush}" />
             <Polygon x:Name="PlayheadCap" Points="0,0 8,0 4,5" Fill="{DynamicResource DangerBrush}" />
         </Canvas>

@@ -1,0 +1,24 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build the solution
+        run: dotnet build BlurEditor.slnx --configuration Release
+      - name: Run the logic suite
+        run: dotnet run --project tests/BlurEditor.LogicTests --configuration Release --no-build
+      - name: Publish for Windows x64
+        run: dotnet publish src/BlurEditor -c Release -r win-x64 --self-contained false -o publish/win-x64

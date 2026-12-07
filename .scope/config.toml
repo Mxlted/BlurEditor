@@ -1,6 +1,6 @@
 [project]
 name = "BlurEditor"
-languages = []
+languages = ["csharp"]
 
 [index]
 ignore = [

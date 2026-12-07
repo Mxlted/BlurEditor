@@ -3,6 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:BlurEditor.Controls"
         xmlns:local="clr-namespace:BlurEditor"
+        Icon="/Assets/app.ico"
+        Style="{StaticResource {x:Type Window}}"
         Title="BlurEditor" Width="1280" Height="820" MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen" AllowDrop="True"
         Loaded="Window_Loaded" Closing="Window_Closing"
@@ -13,57 +15,62 @@
     </Window.Resources>
     <Grid Background="{DynamicResource AppBackgroundBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="56" />
+            <RowDefinition Height="60" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="30" />
         </Grid.RowDefinitions>
 
         <!-- ============================================================ Header -->
         <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
-            <Grid Margin="14,0">
+            <Grid Margin="20,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="OpenButton" Click="Open_Click" ToolTip="Open video (Ctrl+O)" Padding="12,7">
+                    <Image Source="{StaticResource WorkspaceMark}" Width="32" Height="32" />
+                    <TextBlock Text="BlurEditor" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,0" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                            Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <Rectangle Width="1" Height="23" Fill="{DynamicResource BorderBrush}" Margin="19,0" />
+                    <Button x:Name="OpenButton" Click="Open_Click" AutomationProperties.Name="Open video" ToolTip="Open video (Ctrl+O)" Padding="10,6">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE8E5;" FontFamily="Segoe Fluent Icons" FontSize="15" Margin="0,0,8,0" />
-                            <TextBlock Text="Open" FontWeight="SemiBold" />
+                            <TextBlock Text="Open video" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="RecentButton" Style="{StaticResource IconButton}" Content="&#xE70D;" FontSize="11" Click="Recent_Click"
                             Padding="7,6" MinWidth="26" Margin="3,0,0,0" ToolTip="Recent files" AutomationProperties.Name="Recent files" />
                 </StackPanel>
 
-                <StackPanel Grid.Column="1" Margin="16,0" VerticalAlignment="Center">
-                    <TextBlock x:Name="FileNameText" Text="No video open" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="MetadataText" Text="Drop a recording anywhere in this window" Foreground="{DynamicResource MutedTextBrush}"
-                               FontSize="12" Margin="0,1,0,0" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="8" Padding="10,0" Height="30" Margin="0,0,9,0" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
-                            <Ellipse x:Name="NvencDot" Width="7" Height="7" Fill="{DynamicResource MutedTextBrush}" Margin="0,0,7,0" VerticalAlignment="Center" />
-                            <TextBlock x:Name="NvencText" Text="Checking encoder…" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Border>
-                    <Button Style="{StaticResource IconButton}" Content="&#xE713;" Click="Settings_Click" ToolTip="Settings (quality, theme, FFmpeg path)"
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibilityConverter}}">
+                        <Button x:Name="UndoButton" Style="{StaticResource IconButton}" Content="&#xE7A7;" Click="Undo_Click" ToolTip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo" />
+                        <Button x:Name="RedoButton" Style="{StaticResource IconButton}" Content="&#xE7A6;" Click="Redo_Click" ToolTip="Redo (Ctrl+Y)" AutomationProperties.Name="Redo" />
+                        <Rectangle Width="1" Height="20" Fill="{DynamicResource BorderBrush}" Margin="8,0" />
+                    </StackPanel>
+                    <Button x:Name="SettingsButton" Style="{StaticResource IconButton}" Content="&#xE713;" Click="Settings_Click" ToolTip="Settings (quality, theme, FFmpeg path)"
                             AutomationProperties.Name="Settings" Margin="0,0,9,0" />
                     <Button x:Name="ExportButton" Style="{StaticResource AccentButton}" Click="Export_Click" IsEnabled="False" MinWidth="100"
-                            Padding="12,7" ToolTip="Export video (Ctrl+E) · Quick export: Ctrl+Shift+E">
+                            Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibilityConverter}}"
+                            Padding="12,7" ToolTip="Open a video to export" AutomationProperties.Name="Export video" ToolTipService.ShowOnDisabled="True">
+                        <Button.Resources><CornerRadius x:Key="AccentButtonCorners">7,0,0,7</CornerRadius></Button.Resources>
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE74E;" FontFamily="Segoe Fluent Icons" FontSize="15" Margin="0,0,8,0" />
-                            <TextBlock Text="Export" />
+                            <TextBlock Text="&#xE898;" FontFamily="Segoe Fluent Icons" FontSize="15" VerticalAlignment="Center" Foreground="{DynamicResource AccentInkBrush}" Margin="0,0,8,0" />
+                            <TextBlock Text="Export" Foreground="{DynamicResource AccentInkBrush}" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="ExportMenuButton" Style="{StaticResource AccentButton}" Content="&#xE70D;" FontFamily="Segoe Fluent Icons" FontSize="11"
-                            Click="ExportMenu_Click" Padding="7,6" MinWidth="26" Margin="3,0,0,0" ToolTip="Export options" AutomationProperties.Name="Export options">
+                            Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibilityConverter}}"
+                            Click="ExportMenu_Click" Padding="7,6" MinWidth="28" Margin="1,0,0,0" ToolTip="Export options" AutomationProperties.Name="Export options">
+                        <Button.Resources><CornerRadius x:Key="AccentButtonCorners">0,7,7,0</CornerRadius></Button.Resources>
                         <Button.ContextMenu>
-                            <ContextMenu x:Name="ExportMenu" Placement="Bottom">
-                                <MenuItem x:Name="ExportAsItem" Header="Export As…" InputGestureText="Ctrl+E" Click="Export_Click" />
-                                <MenuItem x:Name="QuickExportItem" Header="Quick Export" InputGestureText="Ctrl+Shift+E" Click="QuickExport_Click"
-                                          ToolTip="Saves beside the source with a collision-safe name" />
+                            <ContextMenu x:Name="ExportMenu" Placement="Bottom" Opened="ExportMenu_Opened">
+                                <MenuItem x:Name="ExportAsItem" Header="Export as…" InputGestureText="Ctrl+E" Click="Export_Click"
+                                          ToolTip="Choose where to save the exported video" ToolTipService.ShowOnDisabled="True" />
+                                <MenuItem x:Name="QuickExportItem" Header="Quick export" InputGestureText="Ctrl+Shift+E" Click="QuickExport_Click"
+                                          ToolTip="Saves beside the source with a collision-safe name" ToolTipService.ShowOnDisabled="True" />
                                 <Separator />
                                 <MenuItem x:Name="QualityMenu" Header="Quality">
                                     <MenuItem Header="Smaller file" Tag="Smaller" IsCheckable="True" Click="Quality_Click" />
@@ -71,6 +78,10 @@
                                     <MenuItem Header="High" Tag="High" IsCheckable="True" Click="Quality_Click" />
                                     <MenuItem Header="Very high" Tag="VeryHigh" IsCheckable="True" Click="Quality_Click" />
                                 </MenuItem>
+                                <MenuItem x:Name="RemoveAudioItem" Header="Remove audio" IsCheckable="True" Click="RemoveAudio_Click"
+                                          ToolTip="Export the video without an audio track" />
+                                <MenuItem x:Name="OmitMetadataItem" Header="Omit source tags and chapters" IsCheckable="True" Click="OmitMetadata_Click"
+                                          ToolTip="Leave out source metadata such as titles, locations and chapter names" />
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
@@ -78,11 +89,39 @@
             </Grid>
         </Border>
 
+        <controls:StartView x:Name="StartView" Grid.Row="1" OpenRequested="Open_Click" RecentRequested="StartView_RecentRequested" ClearRecentRequested="ClearRecent_Click"
+                            IsEnabled="{Binding IsEnabled, ElementName=OpenButton}">
+            <controls:StartView.Style>
+                <Style TargetType="controls:StartView">
+                    <Style.Triggers><DataTrigger Binding="{Binding HasVideo}" Value="True"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+                </Style>
+            </controls:StartView.Style>
+        </controls:StartView>
         <!-- ============================================================ Stage + inspector -->
-        <Grid Grid.Row="1" Margin="14,14,14,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="300" /></Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Background="#0A0A0A" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
-                <controls:VideoMaskEditor x:Name="VideoEditor" />
+        <Grid Grid.Row="1" Margin="16,14,16,0" Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibilityConverter}}">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="308" /></Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
+                    <Grid Margin="14,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                            <TextBlock x:Name="FileNameText" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                            <TextBlock x:Name="MetadataText" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <Border x:Name="StageTools" Grid.Column="1" VerticalAlignment="Center" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="EditMode" Content="Edit masks" GroupName="StageMode" IsChecked="True" Checked="StageMode_Checked"
+                                             Style="{StaticResource SegmentRadio}" Padding="9,5" ToolTip="Draw and adjust masks (B)" />
+                                <RadioButton x:Name="PreviewMode" Content="Preview" GroupName="StageMode" Checked="StageMode_Checked"
+                                             Style="{StaticResource SegmentRadio}" Padding="9,5" ToolTip="Review active effects with the guides hidden (P)" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                    <Border Grid.Row="1" Background="#0A0A0C" CornerRadius="0,0,11,11" Margin="0,0,0,0" Padding="0,0,0,5">
+                        <controls:VideoMaskEditor x:Name="VideoEditor" />
+                    </Border>
+                </Grid>
             </Border>
 
             <Border Grid.Column="1" Margin="12,0,0,0" Background="{DynamicResource SurfaceBrush}"
@@ -95,40 +134,62 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <DockPanel Grid.Row="0" Margin="2,0,2,8">
-                        <TextBlock Text="MASKS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
+                    <DockPanel Grid.Row="0" Margin="2,0,0,8">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                             <Button x:Name="DuplicateButton" Style="{StaticResource IconButton}" Content="&#xE8C8;" Click="DuplicateMask_Click"
-                                    Padding="5" MinWidth="28" MinHeight="28" ToolTip="Duplicate selected mask (Ctrl+D)" IsEnabled="False" />
+                                    Padding="5" MinWidth="28" MinHeight="28" ToolTip="Duplicate selected mask (Ctrl+D)" IsEnabled="False"
+                                    AutomationProperties.Name="Duplicate mask" />
                             <Button x:Name="DeleteButton" Style="{StaticResource IconButton}" Content="&#xE74D;" Click="DeleteMask_Click"
-                                    Padding="5" MinWidth="28" MinHeight="28" ToolTip="Delete selected mask (Delete)" Margin="4,0,0,0" IsEnabled="False" />
+                                    Padding="5" MinWidth="28" MinHeight="28" ToolTip="Delete selected mask (Delete)" Margin="4,0,0,0" IsEnabled="False"
+                                    AutomationProperties.Name="Delete mask" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Masks" FontSize="17" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Regions.Count}" FontSize="13" Margin="8,0,0,0" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
                         </StackPanel>
                     </DockPanel>
 
-                    <ListBox x:Name="MaskList" Grid.Row="1" MaxHeight="150" MinHeight="44" ItemsSource="{Binding Regions}"
-                             SelectedItem="{Binding SelectedRegion, Mode=TwoWay}" MouseDoubleClick="MaskList_MouseDoubleClick">
+                    <ListBox x:Name="MaskList" Grid.Row="1" Height="0" ItemsSource="{Binding Regions}" Padding="0" VirtualizingPanel.ScrollUnit="Pixel"
+                             SelectedItem="{Binding SelectedRegion, Mode=TwoWay}" MouseDoubleClick="MaskList_MouseDoubleClick"
+                             AutomationProperties.Name="Masks">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                <Setter Property="Height" Value="{x:Static local:MainWindow.MaskRowHeight}" />
+                                <Setter Property="Margin" Value="0" />
+                                <Setter Property="Padding" Value="6,3" />
+                            </Style>
+                        </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                    <Border Width="22" Height="22" CornerRadius="6" Background="#3E3E3E" Margin="0,0,8,0">
-                                        <TextBlock Text="&#xE81E;" FontFamily="Segoe Fluent Icons" FontSize="11" Foreground="White"
+                                    <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" Margin="0,0,8,0">
+                                        <TextBlock Text="&#xE81E;" FontFamily="Segoe Fluent Icons" FontSize="11" Foreground="{DynamicResource AccentBrush}"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="{Binding Enabled, Converter={StaticResource BoolToOpacityConverter}}" />
                                     </Border>
                                     <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" FontSize="13" TextTrimming="CharacterEllipsis"
                                                Opacity="{Binding Enabled, Converter={StaticResource BoolToOpacityConverter}}" />
-                                    <Border Grid.Column="2" Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="5" Padding="6,2" Margin="6,0"
+                                    <Border Grid.Column="2" Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="6" Padding="6,2" Margin="6,0"
                                             Opacity="{Binding Enabled, Converter={StaticResource BoolToOpacityConverter}}">
-                                        <TextBlock Text="{Binding Style}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+                                        <TextBlock FontSize="11" Foreground="{DynamicResource MutedTextBrush}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                    <Setter Property="Text" Value="{Binding Style}" />
+                                                    <Style.Triggers><DataTrigger Binding="{Binding Style}" Value="Solid"><Setter Property="Text" Value="Redact" /></DataTrigger></Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
                                     </Border>
-                                    <Ellipse Grid.Column="3" Width="6" Height="6" Fill="{DynamicResource SuccessBrush}" VerticalAlignment="Center"
-                                             Visibility="{Binding Enabled, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                    <CheckBox Grid.Column="3" IsChecked="{Binding Enabled, Mode=OneWay}" VerticalAlignment="Center"
+                                              AutomationProperties.Name="{Binding Name, StringFormat='Enable {0}'}"
+                                              ToolTip="Include this mask in the preview and export" Click="MaskEnabled_Click" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <Border Grid.Row="2" Background="{DynamicResource BorderBrush}" Margin="0,8,0,0" />
+                    <Border Grid.Row="2" Background="{DynamicResource BorderBrush}" />
 
                     <controls:MaskInspector x:Name="Inspector" Grid.Row="3" Margin="0,10,0,0"
                                             EditStarting="Inspector_EditStarting" EditCompleted="Inspector_EditCompleted"
@@ -138,43 +199,73 @@
         </Grid>
 
         <!-- ============================================================ Transport + timeline -->
-        <Border Grid.Row="2" Margin="14,10,14,12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                BorderThickness="1" CornerRadius="10">
-            <Grid Margin="14,8,14,10">
+        <Border Grid.Row="2" Margin="16,10,16,10" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="1" CornerRadius="12" Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibilityConverter}}">
+            <Grid Margin="14,6,14,10">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0">
+                <DockPanel Margin="0,0,0,4">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Output length" FontSize="12" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="OutputDurationText" FontSize="12" FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" Margin="9,0,0,0" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Timeline" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Rectangle Width="1" Height="17" Fill="{DynamicResource BorderBrush}" Margin="14,0,7,0" />
+                        <Button x:Name="CutButton" Style="{StaticResource IconButton}" Content="&#xE8C6;" Click="Cut_Click" Padding="7,4" MinWidth="30" MinHeight="28" IsEnabled="False"
+                                ToolTip="Cut at the playhead (C) · [ / ] trim the start or end" AutomationProperties.Name="Cut at playhead" />
+                        <Button x:Name="DeleteSegmentButton" Style="{StaticResource IconButton}" Content="&#xE74D;" Click="DeleteSegment_Click" Padding="7,4" MinWidth="30" MinHeight="28" IsEnabled="False"
+                                ToolTip="Delete or restore the selected segment (Delete)" AutomationProperties.Name="Delete or restore segment" />
+                        <Button x:Name="ResetClipButton" Style="{StaticResource IconButton}" Content="&#xE777;" Click="ResetClip_Click" Padding="7,4" MinWidth="30" MinHeight="28" IsEnabled="False"
+                                ToolTip="Reset trim and cuts" AutomationProperties.Name="Reset trim and cuts" />
+                    </StackPanel>
+                </DockPanel>
+                <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Style="{StaticResource IconButton}" Content="&#xE892;" Click="SeekStart_Click" Padding="8,6" MinWidth="32" ToolTip="Go to start (Home)" />
-                        <Button Style="{StaticResource IconButton}" Content="&#xE76B;" Click="SeekBack_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Back 1 second (Left) · Shift: 5s · Ctrl: 1 frame" />
-                        <Button x:Name="PlayButton" Style="{StaticResource IconButton}" Content="&#xE768;" Click="PlayPause_Click" Padding="8,6" MinWidth="42" Margin="4,0,0,0" ToolTip="Play / pause (Space)" />
-                        <Button Style="{StaticResource IconButton}" Content="&#xE76C;" Click="SeekForward_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Forward 1 second (Right) · Shift: 5s · Ctrl: 1 frame" />
-                        <Button Style="{StaticResource IconButton}" Content="&#xE893;" Click="SeekEnd_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Go to end (End)" />
+                        <Button Style="{StaticResource IconButton}" Content="&#xE892;" Click="SeekStart_Click" Padding="8,6" MinWidth="32" ToolTip="Go to start (Home)" AutomationProperties.Name="Go to start" />
+                        <Button Style="{StaticResource IconButton}" Content="&#xEB9E;" Click="SeekBack_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Back 1 second (Left) · Shift: 5 s · Ctrl: 1 frame" AutomationProperties.Name="Back 1 second" />
+                        <Button Style="{StaticResource IconButton}" Content="&#xE76B;" Click="StepBackFrame_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Back 1 frame (Ctrl+Left)" AutomationProperties.Name="Back 1 frame" />
+                        <Button x:Name="PlayButton" Style="{StaticResource IconButton}" Content="&#xE768;" Click="PlayPause_Click" Padding="8,6" MinWidth="42" Margin="4,0,0,0"
+                                Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource AccentSoftBrush}" ToolTip="Play / pause (Space)" AutomationProperties.Name="Play" />
+                        <Button Style="{StaticResource IconButton}" Content="&#xE76C;" Click="StepForwardFrame_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Forward 1 frame (Ctrl+Right)" AutomationProperties.Name="Forward 1 frame" />
+                        <Button Style="{StaticResource IconButton}" Content="&#xEB9D;" Click="SeekForward_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Forward 1 second (Right) · Shift: 5 s · Ctrl: 1 frame" AutomationProperties.Name="Forward 1 second" />
+                        <Button Style="{StaticResource IconButton}" Content="&#xE893;" Click="SeekEnd_Click" Padding="8,6" MinWidth="32" Margin="4,0,0,0" ToolTip="Go to end (End)" AutomationProperties.Name="Go to end" />
+                        <Button x:Name="PlaybackSpeedButton" Content="1×" Click="PlaybackSpeed_Click" Padding="6,6" MinWidth="42" Margin="6,0,0,0"
+                                ToolTip="Preview playback speed · does not affect export" AutomationProperties.Name="Preview playback speed">
+                            <Button.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="0.5×" Tag="0.5" IsCheckable="True" Click="PlaybackSpeedItem_Click" />
+                                    <MenuItem Header="1×" Tag="1" IsCheckable="True" IsChecked="True" Click="PlaybackSpeedItem_Click" />
+                                    <MenuItem Header="1.5×" Tag="1.5" IsCheckable="True" Click="PlaybackSpeedItem_Click" />
+                                    <MenuItem Header="2×" Tag="2" IsCheckable="True" Click="PlaybackSpeedItem_Click" />
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
                     </StackPanel>
-                    <TextBlock x:Name="CurrentTimeText" Grid.Column="1" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"
+                    <TextBlock x:Name="CurrentTimeText" Grid.Column="1" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="12"
                                VerticalAlignment="Center" Margin="14,0,0,0" />
-                    <Slider x:Name="SeekSlider" Grid.Column="2" Minimum="0" Maximum="1" ValueChanged="SeekSlider_ValueChanged"
+                    <Slider x:Name="SeekSlider" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="1" LargeChange="5" ValueChanged="SeekSlider_ValueChanged"
                             PreviewMouseLeftButtonDown="SeekSlider_PreviewMouseLeftButtonDown" PreviewMouseLeftButtonUp="SeekSlider_PreviewMouseLeftButtonUp"
-                            PreviewMouseWheel="SeekSlider_PreviewMouseWheel" VerticalAlignment="Center" Margin="10,0" />
-                    <TextBlock x:Name="DurationText" Grid.Column="3" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"
+                            LostMouseCapture="SeekSlider_LostMouseCapture" PreviewMouseWheel="SeekSlider_PreviewMouseWheel" VerticalAlignment="Center" Margin="10,0"
+                            AutomationProperties.Name="Playhead" />
+                    <TextBlock x:Name="DurationText" Grid.Column="3" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="12" ToolTip="Source duration"
                                Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
-                    <TextBlock x:Name="StatusText" Grid.Column="4" Text="Ctrl+O to open · Space to play" FontSize="11" MaxWidth="260" Margin="16,0,0,0"
-                               Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 </Grid>
 
-                <controls:MaskTimeline x:Name="Timeline" Grid.Row="1" Margin="0,8,0,0"
-                                       Regions="{Binding Regions}" SelectedRegion="{Binding SelectedRegion, Mode=TwoWay}"
-                                       EditStarting="Timeline_EditStarting" EditCompleted="Timeline_EditCompleted" SeekRequested="Timeline_SeekRequested" />
+                <controls:MaskTimeline x:Name="Timeline" Grid.Row="2" Margin="0,8,0,0"
+                                       Regions="{Binding Regions}" SelectedRegion="{Binding SelectedRegion, Mode=TwoWay}" ClipModel="{Binding Clip}"
+                                       EditStarting="Timeline_EditStarting" EditCompleted="Timeline_EditCompleted" SeekRequested="Timeline_SeekRequested"
+                                       SegmentSelectionChanged="Timeline_SegmentSelectionChanged" />
             </Grid>
         </Border>
 
@@ -185,28 +276,49 @@
                 <Grid x:Name="ProgressPanel">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel>
-                        <DockPanel><TextBlock Text="Exporting with NVIDIA HEVC" FontWeight="SemiBold" /><TextBlock x:Name="ProgressText" DockPanel.Dock="Right" Text="0%" Foreground="{DynamicResource MutedTextBrush}" /></DockPanel>
+                        <DockPanel><TextBlock x:Name="ProgressText" DockPanel.Dock="Right" Text="0%" Foreground="{DynamicResource MutedTextBrush}" /><TextBlock Text="Exporting with NVIDIA HEVC" FontWeight="SemiBold" /></DockPanel>
                         <ProgressBar x:Name="ExportProgressBar" Height="5" Minimum="0" Maximum="100" Margin="0,8,0,0" />
-                        <TextBlock x:Name="ProgressDetailText" Text="Starting FFmpeg…" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" Margin="0,5,0,0" />
+                        <TextBlock x:Name="ProgressDetailText" Text="Starting FFmpeg…" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" Margin="0,5,0,0" />
                     </StackPanel>
-                    <Button Grid.Column="1" Content="Cancel" Click="CancelExport_Click" Margin="14,0,0,0" />
+                    <Button x:Name="CancelExportButton" Grid.Column="1" Content="Cancel" Click="CancelExport_Click" Margin="14,0,0,0" />
                 </Grid>
                 <Grid x:Name="CompletePanel" Visibility="Collapsed">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="32" Height="32" CornerRadius="16" Background="#234B3C" Margin="0,0,11,0"><TextBlock Text="&#xE73E;" FontFamily="Segoe Fluent Icons" Foreground="{DynamicResource SuccessBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
-                        <StackPanel><TextBlock Text="Export complete" FontWeight="SemiBold" /><TextBlock x:Name="CompletedPathText" Foreground="{DynamicResource MutedTextBrush}" FontSize="10" TextTrimming="CharacterEllipsis" /></StackPanel>
-                    </StackPanel>
+                    <DockPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                        <Grid DockPanel.Dock="Left" Width="32" Height="32" Margin="0,0,11,0">
+                            <Ellipse Fill="{DynamicResource SuccessBrush}" Opacity="0.18" />
+                            <TextBlock Text="&#xE73E;" FontFamily="Segoe Fluent Icons" Foreground="{DynamicResource SuccessBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <StackPanel VerticalAlignment="Center"><TextBlock Text="Export complete" FontWeight="SemiBold" /><TextBlock x:Name="CompletedPathText" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" /></StackPanel>
+                    </DockPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal"><Button Content="Open video" Click="OpenOutput_Click" /><Button Content="Show in folder" Click="ShowOutput_Click" Margin="7,0" /><Button Content="Done" Click="Done_Click" /></StackPanel>
                 </Grid>
                 <Grid x:Name="ErrorPanel" Visibility="Collapsed">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <StackPanel><TextBlock x:Name="ErrorTitleText" Text="Something went wrong" Foreground="{DynamicResource DangerBrush}" FontWeight="SemiBold" /><TextBlock x:Name="ErrorMessageText" TextWrapping="Wrap" FontSize="11" Margin="0,3,0,0" /></StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal"><Button x:Name="ShowDetailsButton" Content="Show details" Click="ShowDetails_Click" /><Button Content="Dismiss" Click="DismissError_Click" Margin="7,0,0,0" /></StackPanel>
+                        <StackPanel Margin="0,0,12,0"><TextBlock x:Name="ErrorTitleText" Text="Something went wrong" Foreground="{DynamicResource DangerBrush}" FontWeight="SemiBold" /><TextBlock x:Name="ErrorMessageText" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0" /></StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="ConfigureToolsButton" Content="Media settings" Click="Settings_Click" Visibility="Collapsed" Margin="0,0,7,0" />
+                            <Button x:Name="ShowDetailsButton" Content="Show details" Click="ShowDetails_Click" />
+                            <Button Content="Dismiss" Click="DismissError_Click" Margin="7,0,0,0" />
+                        </StackPanel>
                     </Grid>
                     <TextBox x:Name="ErrorDetailsText" Grid.Row="1" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="150" Margin="0,10,0,0" FontFamily="Cascadia Mono, Consolas" FontSize="10" />
+                </Grid>
+            </Grid>
+        </Border>
+        <Border Grid.Row="4" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="18,0">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" MaxWidth="320" /></Grid.ColumnDefinitions>
+                <TextBlock x:Name="StatusText" Text="Ctrl+O to open a video" FontSize="12" Margin="0,0,16,0"
+                           Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.LiveSetting="Polite" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                <Grid Grid.Column="1" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Ellipse x:Name="NvencDot" Width="7" Height="7" Fill="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" Margin="0,0,7,0" />
+                    <TextBlock x:Name="NvencText" Grid.Column="1" Text="Checking encoder…" FontSize="12" Foreground="{DynamicResource MutedTextBrush}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </Grid>
             </Grid>
         </Border>

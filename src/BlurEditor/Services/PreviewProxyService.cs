@@ -1,56 +1,94 @@
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
+using BlurEditor.Models;
 
 namespace BlurEditor.Services;
 
-public sealed class PreviewProxyService(FfmpegInstallation installation) : IDisposable
+public sealed class PreviewProxyService : IDisposable
 {
-    // Only proxies this instance transcoded itself; reused cache hits belong to whoever created them.
-    private readonly HashSet<string> _createdFiles = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan StaleAge = TimeSpan.FromDays(7);
+    private readonly FfmpegInstallation _installation;
+    // Each window owns its files. Closing one cannot delete another window's preview.
+    private readonly Dictionary<string, string> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private bool _disposed;
 
-    public string FfmpegPath => installation.FfmpegPath;
+    public static string ProxyDirectory => Path.Combine(Path.GetTempPath(), "BlurEditor", "Preview");
 
-    public async Task<string> CreateAsync(string inputPath, CancellationToken cancellationToken)
+    public PreviewProxyService(FfmpegInstallation installation)
     {
-        var root = Path.Combine(Path.GetTempPath(), "BlurEditor", "Preview");
-        Directory.CreateDirectory(root);
-        var identity = $"{Path.GetFullPath(inputPath)}|{File.GetLastWriteTimeUtc(inputPath).Ticks}|{new FileInfo(inputPath).Length}";
-        var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..20] + ".mp4";
-        var output = Path.Combine(root, name);
-        if (File.Exists(output) && new FileInfo(output).Length > 1024) return output;
-        _createdFiles.Add(output);
+        _installation = installation;
+        SweepStale();
+    }
 
-        var start = new ProcessStartInfo(installation.FfmpegPath)
-        {
-            UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true
-        };
-        foreach (var argument in new[]
-        {
-            "-hide_banner", "-nostdin", "-y", "-i", inputPath,
-            "-map", "0:v:0", "-map", "0:a:0?",
-            "-vf", "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output
-        }) start.ArgumentList.Add(argument);
+    public string FfmpegPath => _installation.FfmpegPath;
 
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("FFmpeg could not prepare a compatible preview.");
-        using var registration = cancellationToken.Register(() => { try { if (!process.HasExited) process.Kill(true); } catch { } });
-        var errorTask = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync(cancellationToken);
-        var errors = await errorTask;
-        if (process.ExitCode != 0 || !File.Exists(output))
+    public async Task<string> CreateAsync(VideoMetadata video, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var source = new FileInfo(video.Path);
+        var identity = $"{source.FullName}|{source.LastWriteTimeUtc.Ticks}|{source.Length}|{video.VideoStreamIndex}";
+        lock (_cache)
         {
-            try { if (File.Exists(output)) File.Delete(output); } catch { }
-            throw new InvalidOperationException($"A compatible preview could not be created. {errors.Trim()}");
+            if (CachedProxy(identity) is { } cached) return cached;
         }
-        return output;
+        Directory.CreateDirectory(ProxyDirectory);
+        var output = Path.Combine(ProxyDirectory, $"{Guid.NewGuid():N}.mp4");
+        var partial = output + ".part";
+        try
+        {
+            var result = await FfmpegProcess.RunAsync(_installation.FfmpegPath, new[]
+            {
+                "-hide_banner", "-nostdin", "-n", "-i", source.FullName,
+                "-map", video.VideoStreamSpecifier, "-map", "0:a:0?",
+                // Square pixels first (anamorphic sources), fit inside 1280², then 8-bit 4:2:0 — what Media Foundation decodes reliably.
+                "-vf", "scale=iw*sar:ih,setsar=1,scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
+                "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "22",
+                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-f", "mp4", partial
+            }, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (result.ExitCode != 0 || !File.Exists(partial) || new FileInfo(partial).Length == 0)
+                throw new InvalidOperationException($"A compatible preview could not be created. {result.StdErr.Trim()}");
+            lock (_cache)
+            {
+                // A second open of the same source may have finished while FFmpeg was running.
+                if (CachedProxy(identity) is { } cached) return cached;
+                File.Move(partial, output);
+                _cache[identity] = output;
+                return output;
+            }
+        }
+        finally
+        {
+            await FfmpegProcess.TryDeleteAsync(partial);
+        }
+    }
+
+    private string? CachedProxy(string identity)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _cache.TryGetValue(identity, out var path) && File.Exists(path) ? path : null;
+    }
+
+    /// <summary>Deletes proxies (and abandoned <c>.part</c> transcodes) untouched for a week. Every error is ignored.</summary>
+    public static void SweepStale()
+    {
+        try
+        {
+            if (!Directory.Exists(ProxyDirectory)) return;
+            var cutoff = DateTime.UtcNow - StaleAge;
+            foreach (var file in Directory.EnumerateFiles(ProxyDirectory))
+                try { if (File.GetLastWriteTimeUtc(file) < cutoff) File.Delete(file); } catch { }
+        }
+        catch { }
     }
 
     public void Dispose()
     {
-        foreach (var file in _createdFiles)
-            try { if (File.Exists(file)) File.Delete(file); } catch { }
-        _createdFiles.Clear();
+        string[] files;
+        lock (_cache)
+        {
+            _disposed = true;
+            files = _cache.Values.ToArray();
+            _cache.Clear();
+        }
+        foreach (var file in files) FfmpegProcess.TryDelete(file);
     }
 }

@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace BlurEditor.Services;
 
 public sealed record NvencStatus(bool Available, string Summary, string Details);
@@ -10,9 +8,9 @@ public sealed class NvencCapabilityService(FfmpegInstallation installation)
     {
         var encoders = await RunAsync(new[] { "-hide_banner", "-encoders" }, cancellationToken);
         if (encoders.ExitCode != 0)
-            return new NvencStatus(false, "FFmpeg could not enumerate encoders.", encoders.Error);
-        if (!encoders.Output.Contains("hevc_nvenc", StringComparison.OrdinalIgnoreCase))
-            return new NvencStatus(false, "This FFmpeg build does not include the hevc_nvenc encoder.", encoders.Output);
+            return new NvencStatus(false, "FFmpeg could not enumerate encoders.", encoders.StdErr);
+        if (!encoders.StdOut.Contains("hevc_nvenc", StringComparison.OrdinalIgnoreCase))
+            return new NvencStatus(false, "This FFmpeg build does not include the hevc_nvenc encoder.", encoders.StdOut);
 
         var initialize = await RunAsync(new[]
         {
@@ -22,7 +20,7 @@ public sealed class NvencCapabilityService(FfmpegInstallation installation)
         if (initialize.ExitCode == 0)
             return new NvencStatus(true, "NVIDIA HEVC ready", string.Empty);
 
-        var details = initialize.Error + Environment.NewLine + initialize.Output;
+        var details = initialize.StdErr + Environment.NewLine + initialize.StdOut;
         var summary = details.Contains("nvcuda", StringComparison.OrdinalIgnoreCase)
             ? "NVIDIA's CUDA driver could not be loaded. Install or update the NVIDIA display driver."
             : details.Contains("No capable devices", StringComparison.OrdinalIgnoreCase) || details.Contains("not support", StringComparison.OrdinalIgnoreCase)
@@ -31,17 +29,6 @@ public sealed class NvencCapabilityService(FfmpegInstallation installation)
         return new NvencStatus(false, summary, details.Trim());
     }
 
-    private async Task<(int ExitCode, string Output, string Error)> RunAsync(IEnumerable<string> arguments, CancellationToken token)
-    {
-        var start = new ProcessStartInfo(installation.FfmpegPath)
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
-        };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("FFmpeg could not be started.");
-        var outputTask = process.StandardOutput.ReadToEndAsync(token);
-        var errorTask = process.StandardError.ReadToEndAsync(token);
-        await process.WaitForExitAsync(token);
-        return (process.ExitCode, await outputTask, await errorTask);
-    }
+    private Task<(int ExitCode, string StdOut, string StdErr)> RunAsync(IEnumerable<string> arguments, CancellationToken token) =>
+        FfmpegProcess.RunAsync(installation.FfmpegPath, arguments, token);
 }

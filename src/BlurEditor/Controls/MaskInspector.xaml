@@ -4,67 +4,101 @@
              Focusable="False">
     <Grid>
         <StackPanel x:Name="EmptyState" VerticalAlignment="Center" Margin="12">
-            <TextBlock Text="Draw on the video" FontWeight="SemiBold" FontSize="15" HorizontalAlignment="Center" />
-            <TextBlock Text="Drag directly over anything private. New masks cover the entire video by default. Double-click a mask to rename it."
-                       TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,7,0,0" />
+            <TextBlock x:Name="EmptyTitle" Text="Draw on the video" FontWeight="SemiBold" FontSize="15" HorizontalAlignment="Center" />
+            <TextBlock x:Name="EmptyBody" Text="Drag directly over anything private. New masks cover the entire video by default. Double-click a mask to rename it."
+                       TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource MutedTextBrush}" FontSize="13" Margin="0,7,0,0" />
         </StackPanel>
 
         <ScrollViewer x:Name="Editor" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="2,4,4,4">
-                <TextBlock Text="SELECTED MASK" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource MutedTextBrush}" />
+                <TextBlock Text="Properties" FontSize="15" FontWeight="SemiBold" />
 
-                <TextBlock Text="Name" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,12,0,5" />
-                <TextBox x:Name="NameBox" KeyDown="NameBox_KeyDown" LostFocus="NameBox_LostFocus" ToolTip="Rename (F2) · Enter to apply" />
+                <TextBlock x:Name="NameLabel" Text="Name" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
+                <TextBox x:Name="NameBox" KeyDown="NameBox_KeyDown" LostFocus="NameBox_LostFocus" ToolTip="Rename (F2) · Enter to apply"
+                         AutomationProperties.LabeledBy="{Binding ElementName=NameLabel}" />
 
-                <CheckBox x:Name="EnabledCheck" Content="Mask enabled" IsChecked="True" Margin="0,12,0,0"
+                <CheckBox x:Name="EnabledCheck" Content="Mask enabled" IsChecked="True" Margin="0,14,0,0"
                           Checked="EnabledCheck_Changed" Unchecked="EnabledCheck_Changed" />
 
                 <TextBlock Text="Style" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
-                <Border Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                <Border Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
                     <UniformGrid Columns="3">
                         <RadioButton x:Name="StyleBlur" Style="{StaticResource SegmentRadio}" Content="Blur" GroupName="CensorStyle" Tag="Blur" Checked="Style_Checked" />
                         <RadioButton x:Name="StylePixelate" Style="{StaticResource SegmentRadio}" Content="Pixelate" GroupName="CensorStyle" Tag="Pixelate" Checked="Style_Checked" />
-                        <RadioButton x:Name="StyleSolid" Style="{StaticResource SegmentRadio}" Content="Solid" GroupName="CensorStyle" Tag="Solid" Checked="Style_Checked" />
+                        <RadioButton x:Name="StyleSolid" Style="{StaticResource SegmentRadio}" Content="Redact" ToolTip="Cover with a fully opaque solid color" GroupName="CensorStyle" Tag="Solid" Checked="Style_Checked" />
                     </UniformGrid>
                 </Border>
 
                 <TextBlock x:Name="StrengthLabel" Text="Strength" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
-                <ComboBox x:Name="StrengthCombo" SelectionChanged="StrengthCombo_SelectionChanged">
+                <ComboBox x:Name="StrengthCombo" AutomationProperties.LabeledBy="{Binding ElementName=StrengthLabel}" SelectionChanged="StrengthCombo_SelectionChanged">
                     <ComboBoxItem Content="Low" Tag="Low" />
                     <ComboBoxItem Content="Medium" Tag="Medium" />
                     <ComboBoxItem Content="High — recommended" Tag="High" />
+                    <ComboBoxItem Content="Custom…" Tag="Custom" />
                 </ComboBox>
+                <Grid x:Name="CustomStrengthPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <Slider x:Name="StrengthSlider" Minimum="1" Maximum="100" SmallChange="1" LargeChange="10" VerticalAlignment="Center"
+                            AutomationProperties.Name="Custom strength percent" ValueChanged="StrengthSlider_ValueChanged" />
+                    <TextBox x:Name="StrengthPercentText" Grid.Column="1" Width="64" Padding="8,7" Margin="8,0,0,0" TextAlignment="Right"
+                             AutomationProperties.Name="Custom strength percent"
+                             LostFocus="StrengthPercentText_LostFocus" KeyDown="StrengthPercentText_KeyDown" />
+                    <TextBlock Grid.Column="2" Text="%" VerticalAlignment="Center" Margin="4,0,0,0" Foreground="{DynamicResource MutedTextBrush}" />
+                </Grid>
+
+                <StackPanel x:Name="SolidColorPanel" Visibility="Collapsed" Margin="0,14,0,0">
+                    <TextBlock x:Name="ColorLabel" Text="Fill color" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,0,0,5" />
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="34" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Border x:Name="ColorSwatch" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" Margin="0,0,6,0" />
+                        <TextBox x:Name="ColorText" Grid.Column="1" FontFamily="Cascadia Mono, Consolas" MaxLength="7"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=ColorLabel}" ToolTip="Hex color, such as #000000 or #336699"
+                                 KeyDown="ColorText_KeyDown" LostFocus="ColorText_LostFocus" />
+                    </Grid>
+                    <UniformGrid Columns="3" Margin="0,6,0,0">
+                        <Button Content="Black" Tag="#000000" Click="ColorPreset_Click" Padding="6,5" Margin="0,0,4,0" />
+                        <Button Content="White" Tag="#FFFFFF" Click="ColorPreset_Click" Padding="6,5" Margin="0,0,4,0" />
+                        <Button Content="Gray" Tag="#808080" Click="ColorPreset_Click" Padding="6,5" />
+                    </UniformGrid>
+                    <Button x:Name="DrawnColorButton" Content="Use drawn color" Click="DrawnColor_Click" Padding="6,5" Margin="0,6,0,0"
+                            AutomationProperties.Name="Use color from mask drawing start" ToolTipService.ShowOnDisabled="True" />
+                </StackPanel>
+                <TextBlock x:Name="EffectReadout" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap" />
 
                 <TextBlock Text="Active" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
-                <ComboBox x:Name="TimingCombo" SelectionChanged="TimingCombo_SelectionChanged">
+                <ComboBox x:Name="TimingCombo" AutomationProperties.Name="Mask active time" SelectionChanged="TimingCombo_SelectionChanged">
                     <ComboBoxItem Content="Entire video" Tag="EntireVideo" />
                     <ComboBoxItem Content="Custom time range" Tag="CustomRange" />
                 </ComboBox>
 
                 <StackPanel x:Name="CustomTimingPanel" Visibility="Collapsed">
-                    <TextBlock Text="Start" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,12,0,5" />
+                    <TextBlock x:Name="StartLabel" Text="Start" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="StartText" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                        <TextBox x:Name="StartText" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=StartLabel}"
                                  LostFocus="TimeText_LostFocus" KeyDown="TimeText_KeyDown" />
                         <Button Grid.Column="1" Style="{StaticResource IconButton}" Content="&#xE7C8;" Click="SetStart_Click"
-                                Padding="8,6" MinWidth="34" Margin="6,0,0,0" ToolTip="Set start to playhead (I)" />
+                                Padding="8,6" MinWidth="34" Margin="6,0,0,0" ToolTip="Set start to playhead (I)"
+                                AutomationProperties.Name="Set start to playhead" />
                     </Grid>
-                    <TextBlock Text="End" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,10,0,5" />
+                    <TextBlock x:Name="EndLabel" Text="End" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="EndText" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                        <TextBox x:Name="EndText" Text="00:00:00.000" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=EndLabel}"
                                  LostFocus="TimeText_LostFocus" KeyDown="TimeText_KeyDown" />
                         <Button Grid.Column="1" Style="{StaticResource IconButton}" Content="&#xE7C8;" Click="SetEnd_Click"
-                                Padding="8,6" MinWidth="34" Margin="6,0,0,0" ToolTip="Set end to playhead (O)" />
+                                Padding="8,6" MinWidth="34" Margin="6,0,0,0" ToolTip="Set end to playhead (O)"
+                                AutomationProperties.Name="Set end to playhead" />
                     </Grid>
                     <TextBlock Text="I sets start · O sets end · drag the lane in the timeline below" Foreground="{DynamicResource MutedTextBrush}"
-                               FontSize="10" Margin="0,8,0,0" TextWrapping="Wrap" />
+                               FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap" />
                 </StackPanel>
 
                 <TextBlock Text="Position · size" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,14,0,5" />
-                <Border Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="7" Padding="10,7">
-                    <TextBlock x:Name="PixelReadout" Text="—" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                <Border Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="6" Padding="10,7">
+                    <TextBlock x:Name="PixelReadout" Text="—" FontFamily="Cascadia Mono, Consolas" FontSize="11" />
                 </Border>
             </StackPanel>
         </ScrollViewer>

@@ -1,38 +1,52 @@
 <Window x:Class="BlurEditor.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="BlurEditor Settings" Width="520" Height="570" ResizeMode="NoResize"
+        Icon="/Assets/app.ico"
+        Style="{StaticResource {x:Type Window}}"
+        Title="Settings — BlurEditor" Width="520" Height="680" MinWidth="410" MinHeight="400"
         Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource TextBrush}"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
-    <Grid Margin="22" Background="{DynamicResource AppBackgroundBrush}">
-        <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel>
-                <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold" />
-                <TextBlock Text="Configure defaults and preferences." Foreground="{DynamicResource MutedTextBrush}" Margin="0,4,0,20" />
-                <TextBlock Text="GENERAL" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource MutedTextBrush}" />
-                <TextBlock Text="Default blur strength" Margin="0,10,0,5" />
-                <ComboBox x:Name="DefaultStrengthCombo" AutomationProperties.Name="Default blur strength"><ComboBoxItem Content="Low" Tag="Low" /><ComboBoxItem Content="Medium" Tag="Medium" /><ComboBoxItem Content="High — recommended" Tag="High" /></ComboBox>
-                <TextBlock Text="Theme" Margin="0,12,0,5" />
-                <ComboBox x:Name="ThemeCombo" AutomationProperties.Name="Theme"><ComboBoxItem Content="Use Windows setting" Tag="System" /><ComboBoxItem Content="Dark" Tag="Dark" /><ComboBoxItem Content="Light" Tag="Light" /></ComboBox>
-                <CheckBox x:Name="RememberFoldersCheck" Content="Remember last-used folders" Margin="0,14,0,0" />
-                <CheckBox x:Name="AutoFolderCheck" Content="Automatically show output in Explorer after export" Margin="0,8,0,0" />
-                <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,20" />
-                <TextBlock Text="EXPORT" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource MutedTextBrush}" />
-                <TextBlock Text="Quality" Margin="0,10,0,5" />
-                <ComboBox x:Name="QualityCombo" AutomationProperties.Name="Export quality"><ComboBoxItem Content="Smaller" Tag="Smaller" /><ComboBoxItem Content="Balanced" Tag="Balanced" /><ComboBoxItem Content="High — recommended" Tag="High" /><ComboBoxItem Content="Very high" Tag="VeryHigh" /></ComboBox>
-                <TextBlock Text="FFmpeg location (optional override)" Margin="0,12,0,5" />
-                <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <TextBox x:Name="FfmpegPathText" AutomationProperties.Name="FFmpeg location" ToolTip="Folder containing ffmpeg.exe and ffprobe.exe" />
-                    <Button Grid.Column="1" Content="Browse…" Click="BrowseFfmpeg_Click" Margin="7,0,0,0" />
-                </Grid>
-                <CheckBox x:Name="ShowCommandCheck" Content="Show FFmpeg command in error details" Margin="0,12,0,0" />
-                <Button Content="Open local log folder" Click="OpenLogs_Click" HorizontalAlignment="Left" Margin="0,12,0,0" />
-            </StackPanel>
-        </ScrollViewer>
-        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-            <Button Content="Cancel" IsCancel="True" MinWidth="82" /><Button Content="Save" Style="{StaticResource AccentButton}" Click="Save_Click" MinWidth="82" Margin="8,0,0,0" />
+    <Grid Margin="22,18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+            <Image Source="{StaticResource WorkspaceMark}" Width="28" Height="28" Margin="0,0,10,0" />
+            <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold" />
+        </StackPanel>
+        <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="4,6">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="12,8">
+                    <TextBlock Text="Editor" FontSize="16" FontWeight="SemiBold" />
+                    <TextBlock Text="Default blur strength" Margin="0,10,0,5" />
+                    <ComboBox x:Name="DefaultStrengthCombo" AutomationProperties.Name="Default blur strength"><ComboBoxItem Content="Low" Tag="Low" /><ComboBoxItem Content="Medium" Tag="Medium" /><ComboBoxItem Content="High — recommended" Tag="High" /></ComboBox>
+                    <TextBlock Text="Theme" Margin="0,12,0,5" />
+                    <ComboBox x:Name="ThemeCombo" AutomationProperties.Name="Theme"><ComboBoxItem Content="Use Windows setting" Tag="System" /><ComboBoxItem Content="Dark" Tag="Dark" /><ComboBoxItem Content="Light" Tag="Light" /></ComboBox>
+                    <CheckBox x:Name="RememberFoldersCheck" Content="Remember last-used folders" Margin="0,14,0,0" />
+                    <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,16" />
+                    <TextBlock Text="Export" FontSize="16" FontWeight="SemiBold" />
+                    <TextBlock Text="Quality" Margin="0,10,0,5" />
+                    <ComboBox x:Name="QualityCombo" AutomationProperties.Name="Export quality"><ComboBoxItem Content="Smaller file" Tag="Smaller" /><ComboBoxItem Content="Balanced" Tag="Balanced" /><ComboBoxItem Content="High" Tag="High" /><ComboBoxItem Content="Very high" Tag="VeryHigh" /></ComboBox>
+                    <CheckBox x:Name="OmitMetadataCheck" Content="Omit source tags and chapters" Margin="0,12,0,0" />
+                    <TextBlock Text="Removes file tags such as title and location, stream tags, and chapter names from the exported MP4."
+                               Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="27,4,0,0" TextWrapping="Wrap" />
+                    <CheckBox x:Name="AutoFolderCheck" Content="Show output in Explorer after export" Margin="0,10,0,0" />
+                    <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,16" />
+                    <TextBlock Text="Media tools" FontSize="16" FontWeight="SemiBold" />
+                    <TextBlock Text="FFmpeg folder" Margin="0,10,0,5" />
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBox x:Name="FfmpegPathText" AutomationProperties.Name="FFmpeg location" ToolTip="Folder containing ffmpeg.exe and ffprobe.exe" TextChanged="FfmpegPathText_TextChanged" />
+                        <Button Grid.Column="1" Content="Browse…" Click="BrowseFfmpeg_Click" Margin="7,0,0,0" />
+                    </Grid>
+                    <TextBlock Text="Choose the folder with ffmpeg.exe and ffprobe.exe, or leave it blank for automatic detection."
+                               Foreground="{DynamicResource MutedTextBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
+                    <TextBlock x:Name="FfmpegValidationText" Foreground="{DynamicResource DangerBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed" />
+                    <CheckBox x:Name="ShowCommandCheck" Content="Show FFmpeg command in error details" Margin="0,12,0,0" />
+                    <Button Content="Open local log folder" Click="OpenLogs_Click" HorizontalAlignment="Left" Margin="0,12,0,0" />
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="Cancel" IsCancel="True" MinWidth="82" /><Button Content="Save" Style="{StaticResource AccentButton}" Click="Save_Click" IsDefault="True" MinWidth="82" Margin="8,0,0,0" />
         </StackPanel>
     </Grid>
 </Window>

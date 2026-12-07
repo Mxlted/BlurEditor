@@ -1,6 +1,10 @@
 bin/
 obj/
 .vs/
+.serena/
+.agents/
+.claude/
+/AGENTS.md
 *.user
 *.suo
 artifacts/

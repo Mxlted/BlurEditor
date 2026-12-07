@@ -5,25 +5,32 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using BlurEditor.Editing;
 using BlurEditor.Models;
 
 namespace BlurEditor.Controls;
 
 /// <summary>
-/// Compact multi-lane timeline: a time ruler on top and one lane per <see cref="BlurRegion"/> below.
-/// The selected lane exposes drag handles (when the region uses a custom range) that mutate
-/// <see cref="BlurRegion.Start"/>/<see cref="BlurRegion.End"/> directly, bracketed by
-/// <see cref="EditStarting"/>/<see cref="EditCompleted"/> so the host can record undo snapshots.
+/// Compact multi-lane timeline: a time ruler on top, the clip strip (trim/cut) below it and one lane per
+/// <see cref="BlurRegion"/> underneath. The selected lane exposes drag handles (when the region uses a custom range)
+/// that mutate <see cref="BlurRegion.Start"/>/<see cref="BlurRegion.End"/> directly, bracketed by
+/// <see cref="EditStarting"/>/<see cref="EditCompleted"/> so the host can record undo snapshots. Every
+/// <see cref="EditStarting"/> is answered by exactly one <see cref="EditCompleted"/> (a no-op pair is dropped by the
+/// host's fingerprint check), so the host's pending snapshot can never be left dangling.
 /// </summary>
 public sealed partial class MaskTimeline : UserControl
 {
-    private const double LaneHeight = 18;
+    public const double LaneHeight = 24;
     private const double BarInset = 3;
     private const double HandleWidth = 8;
     private const double HandleHitSlop = 4;
-    private static readonly TimeSpan MinimumLength = TimeSpan.FromSeconds(0.1);
+    private const double TrimHandleWidth = 9;
+    private const double MagnetPixels = 7;
 
-    private enum DragMode { None, Move, ResizeStart, ResizeEnd }
+    private enum DragMode { None, Move, ResizeStart, ResizeEnd, TrimStart, TrimEnd }
+
+    private static readonly SolidColorBrush WhiteBrush = Frozen(Colors.White, 1);
+    private static readonly SolidColorBrush SelectedSegmentFill = Frozen(Colors.White, 0.18);
 
     public static readonly DependencyProperty RegionsProperty = DependencyProperty.Register(
         nameof(Regions), typeof(IEnumerable<BlurRegion>), typeof(MaskTimeline),
@@ -31,25 +38,39 @@ public sealed partial class MaskTimeline : UserControl
 
     public static readonly DependencyProperty SelectedRegionProperty = DependencyProperty.Register(
         nameof(SelectedRegion), typeof(BlurRegion), typeof(MaskTimeline),
-        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, (d, _) => ((MaskTimeline)d).Redraw()));
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnSelectedRegionChanged));
 
     public static readonly DependencyProperty DurationProperty = DependencyProperty.Register(
         nameof(Duration), typeof(TimeSpan), typeof(MaskTimeline),
         new PropertyMetadata(TimeSpan.Zero, (d, _) => ((MaskTimeline)d).Redraw()));
+
+    public static readonly DependencyProperty ClipModelProperty = DependencyProperty.Register(
+        nameof(ClipModel), typeof(ClipEdit), typeof(MaskTimeline),
+        new PropertyMetadata(null, OnClipChanged));
 
     public static readonly DependencyProperty PositionProperty = DependencyProperty.Register(
         nameof(Position), typeof(TimeSpan), typeof(MaskTimeline),
         new FrameworkPropertyMetadata(TimeSpan.Zero, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, (d, _) => ((MaskTimeline)d).UpdatePlayhead()));
 
     private readonly List<BlurRegion> _subscribed = [];
+    /// <summary>Ruler labels measured once per distinct text; the ruler is rebuilt on every resize.</summary>
+    private readonly Dictionary<string, (TextBlock Label, double Width)> _tickLabels = [];
     private INotifyCollectionChanged? _observed;
+    /// <summary>Indexable view of <see cref="Regions"/> (the bound ObservableCollection is an IList; anything else is materialised).</summary>
+    private IList<BlurRegion>? _regionList;
     private DragMode _dragMode;
     private BlurRegion? _dragRegion;
     private TimeSpan _dragOriginalStart;
     private TimeSpan _dragOriginalEnd;
-    private double _dragStartX;
-    private bool _dragChanged;
+    /// <summary>Source time under the cursor at mouse-down; deltas are re-derived from it with the current track width.</summary>
+    private TimeSpan _dragAnchorTime;
+    /// <summary><see cref="EditStarting"/> has been raised for the current drag, so <see cref="EditCompleted"/> is owed.</summary>
+    private bool _dragStarted;
+    /// <summary>Set around our own range writes so the resulting PropertyChanged pair does not redraw the lanes twice.</summary>
+    private bool _selfMutating;
     private bool _rulerScrubbing;
+    private TimeRange? _selectedSegment;
+    private TimeSpan _trimOriginal;
 
     public MaskTimeline()
     {
@@ -85,12 +106,40 @@ public sealed partial class MaskTimeline : UserControl
         set => SetValue(PositionProperty, value);
     }
 
-    /// <summary>Fired once at mouse-down on a handle or bar, before any mutation.</summary>
+    /// <summary>Whole-video trim/cut state drawn in the clip strip. Trim handles mutate it directly.</summary>
+    public ClipEdit? ClipModel
+    {
+        get => (ClipEdit?)GetValue(ClipModelProperty);
+        set => SetValue(ClipModelProperty, value);
+    }
+
+    /// <summary>The clip-strip segment the user clicked, or <c>null</c>. Cleared when a mask lane is clicked.</summary>
+    public TimeRange? SelectedSegment
+    {
+        get => _selectedSegment;
+        set
+        {
+            if (_selectedSegment == value) return;
+            _selectedSegment = value;
+            RedrawClipStrip();
+            SegmentSelectionChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>The selected segment as it currently exists in <see cref="ClipModel"/> (revalidated after undo/redo), or <c>null</c>.</summary>
+    public ClipSegment? SelectedClipSegment =>
+        _selectedSegment is { } range && ClipModel is not null ? ClipModel.FindSegment(range) : null;
+
+    /// <summary>Fired once per drag, immediately before the first change it makes to a region or the clip.</summary>
     public event EventHandler? EditStarting;
-    /// <summary>Fired once at mouse-up after a drag that actually changed a region.</summary>
+    /// <summary>Fired once when a drag that raised <see cref="EditStarting"/> ends (mouse-up, capture loss or cancel).</summary>
     public event EventHandler? EditCompleted;
     /// <summary>Fired when the user clicks the ruler or an empty area; argument is the requested time.</summary>
     public event EventHandler<TimeSpan>? SeekRequested;
+    public event EventHandler? ScrubStarted;
+    public event EventHandler? ScrubCompleted;
+    /// <summary>Fired when <see cref="SelectedSegment"/> changes.</summary>
+    public event EventHandler? SegmentSelectionChanged;
 
     // ---------------------------------------------------------------- subscriptions
 
@@ -100,23 +149,55 @@ public sealed partial class MaskTimeline : UserControl
         if (timeline._observed is not null) timeline._observed.CollectionChanged -= timeline.RegionsCollectionChanged;
         timeline._observed = e.NewValue as INotifyCollectionChanged;
         if (timeline._observed is not null) timeline._observed.CollectionChanged += timeline.RegionsCollectionChanged;
+        timeline.CancelLaneDrag();
+        timeline.RefreshRegionList();
         timeline.ResyncSubscriptions();
-        timeline.Redraw();
+        timeline.RedrawLanes();
+    }
+
+    private static void OnSelectedRegionChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        var timeline = (MaskTimeline)d;
+        // Selection moved away from the lane being dragged (Escape/Tab/Undo mid-drag): the drag has no target any more.
+        if (timeline._dragRegion is not null && !ReferenceEquals(e.NewValue, timeline._dragRegion)) timeline.CancelLaneDrag();
+        timeline.RedrawLanes();
+    }
+
+    private static void OnClipChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        var timeline = (MaskTimeline)d;
+        if (e.OldValue is ClipEdit old) old.Changed -= timeline.ClipChanged;
+        if (e.NewValue is ClipEdit clip) clip.Changed += timeline.ClipChanged;
+        timeline.FinishTrimDrag();
+        timeline.SelectedSegment = null;      // through the setter so SegmentSelectionChanged fires
+        timeline.RedrawClipStrip();
+    }
+
+    private void ClipChanged(object? sender, EventArgs e)
+    {
+        // A selected segment that no longer exists (undo, trim moved over it) must not linger as a stale target.
+        if (_selectedSegment is { } range && ClipModel?.FindSegment(range) is null) SelectedSegment = null;   // redraws the strip
+        else RedrawClipStrip();
     }
 
     private void RegionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         // Reset (Clear) carries no OldItems, so always resync against the live collection.
+        RefreshRegionList();
         ResyncSubscriptions();
-        Redraw();
+        // The lane being dragged was removed underneath the drag (Delete/Undo mid-drag): abort rather than keep mutating it.
+        if (_dragRegion is not null && !_subscribed.Contains(_dragRegion)) CancelLaneDrag();
+        RedrawLanes();
     }
+
+    private void RefreshRegionList() => _regionList = Regions as IList<BlurRegion> ?? Regions?.ToList();
 
     private void ResyncSubscriptions()
     {
         foreach (var region in _subscribed) region.PropertyChanged -= RegionChanged;
         _subscribed.Clear();
-        if (Regions is null) return;
-        foreach (var region in Regions)
+        if (_regionList is null) return;
+        foreach (var region in _regionList)
         {
             region.PropertyChanged += RegionChanged;
             _subscribed.Add(region);
@@ -125,14 +206,17 @@ public sealed partial class MaskTimeline : UserControl
 
     private void RegionChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(BlurRegion.Bounds) or nameof(BlurRegion.Strength)) return;
-        Redraw();
+        if (_selfMutating) return;
+        // Only Name / Enabled / TimingMode / Start / End are drawn here.
+        if (e.PropertyName is nameof(BlurRegion.Bounds) or nameof(BlurRegion.Strength) or nameof(BlurRegion.CustomStrength)
+            or nameof(BlurRegion.Style) or nameof(BlurRegion.SolidColor)) return;
+        RedrawLanes();
     }
 
     // ---------------------------------------------------------------- geometry helpers
 
     /// <summary>
-    /// Width of the time track. Once the lane scroller shows a vertical scrollbar (more than five masks) its
+    /// Width of the time track. Once the lane scroller shows a vertical scrollbar (more than six masks) its
     /// viewport is narrower than the control, so the ruler, the lanes and the playhead all have to shrink with
     /// it — otherwise the right edge of every lane is clipped and the end handle of a mask that runs to the end
     /// of the video cannot be grabbed.
@@ -142,7 +226,7 @@ public sealed partial class MaskTimeline : UserControl
         get
         {
             var viewport = LaneScroller?.ViewportWidth ?? 0;
-            return Math.Max(1, viewport > 0 ? viewport : Root.ActualWidth);
+            return Math.Max(1, (viewport > 0 ? viewport : Root.ActualWidth) - LabelColumn.Width.Value);
         }
     }
 
@@ -151,7 +235,8 @@ public sealed partial class MaskTimeline : UserControl
     private double TimeToX(TimeSpan time) => Math.Clamp(time.TotalSeconds / TotalSeconds, 0, 1) * TrackWidth;
     private TimeSpan XToTime(double x) => TimeSpan.FromSeconds(Math.Clamp(x / TrackWidth, 0, 1) * TotalSeconds);
 
-    private List<BlurRegion> RegionList => Regions?.ToList() ?? [];
+    private int RegionCount => _regionList?.Count ?? 0;
+    private BlurRegion RegionAt(int index) => _regionList![index];
 
     private (double Start, double End) BarExtent(BlurRegion region) =>
         region.TimingMode == MaskTimingMode.EntireVideo
@@ -160,13 +245,146 @@ public sealed partial class MaskTimeline : UserControl
 
     // ---------------------------------------------------------------- rendering
 
+    private bool IsReady => Ruler is not null && ClipStrip is not null && Lanes is not null;
+
+    /// <summary>Everything: size or duration changed.</summary>
     private void Redraw()
     {
-        if (Ruler is null || Lanes is null) return;
+        if (!IsReady) return;
         DrawRuler();
+        DrawClipStrip();
         DrawLanes();
         UpdatePlayhead();
     }
+
+    /// <summary>Clip strip only: trim/cut state or the selected segment changed.</summary>
+    private void RedrawClipStrip()
+    {
+        if (!IsReady) return;
+        DrawClipStrip();
+        UpdatePlayhead();
+    }
+
+    /// <summary>Lanes only: a region, the region list or the mask selection changed.</summary>
+    private void RedrawLanes()
+    {
+        if (!IsReady) return;
+        DrawLanes();
+        UpdatePlayhead();
+    }
+
+    // ---------------------------------------------------------------- clip strip rendering
+
+    private void DrawClipStrip()
+    {
+        ClipStrip.Children.Clear();
+        var width = TrackWidth;
+        ClipStrip.Width = width;
+        var height = ClipStrip.Height;
+        var clip = ClipModel;
+
+        // Track background (whole source).
+        var track = new Border { Width = width, Height = height, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1) };
+        track.SetResourceReference(Border.BackgroundProperty, "SurfaceRaisedBrush");
+        track.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        ClipStrip.Children.Add(track);
+        if (clip is null || Duration <= TimeSpan.Zero || width < 20) return;
+
+        var startX = TimeToX(clip.TrimStart);
+        var endX = TimeToX(clip.TrimEnd);
+
+        // Trimmed-away parts: hatched + dimmed.
+        foreach (var (x0, x1) in new[] { (0d, startX), (endX, width) })
+        {
+            if (x1 - x0 < 0.5) continue;
+            var trimmed = new Rectangle { Width = x1 - x0, Height = height, Opacity = 0.55 };
+            trimmed.SetResourceReference(Shape.FillProperty, "TimelineHatchBrush");
+            Canvas.SetLeft(trimmed, x0);
+            ClipStrip.Children.Add(trimmed);
+        }
+
+        // Kept body.
+        var body = new Border { Width = Math.Max(1, endX - startX), Height = height - 4, CornerRadius = new CornerRadius(3), Opacity = 0.85 };
+        body.SetResourceReference(Border.BackgroundProperty, "ClipTrackBrush");
+        Canvas.SetLeft(body, startX);
+        Canvas.SetTop(body, 2);
+        ClipStrip.Children.Add(body);
+
+        // Segments: removed ones get a hatch + danger tint; the selected one a white outline.
+        foreach (var segment in clip.Segments())
+        {
+            var x0 = TimeToX(segment.Range.Start);
+            var x1 = TimeToX(segment.Range.End);
+            var selected = _selectedSegment is { } sel && sel == segment.Range;
+            if (segment.IsRemoved)
+            {
+                var removed = new Border { Width = Math.Max(1, x1 - x0), Height = height - 4, CornerRadius = new CornerRadius(2), Tag = segment };
+                removed.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
+                Canvas.SetLeft(removed, x0);
+                Canvas.SetTop(removed, 2);
+                ClipStrip.Children.Add(removed);
+                var hatch = new Rectangle { Width = Math.Max(1, x1 - x0), Height = height - 4, Opacity = 0.9 };
+                hatch.SetResourceReference(Shape.FillProperty, "TimelineHatchBrush");
+                Canvas.SetLeft(hatch, x0);
+                Canvas.SetTop(hatch, 2);
+                ClipStrip.Children.Add(hatch);
+                var cross = new Rectangle { Width = Math.Max(1, x1 - x0), Height = 2, Opacity = 0.9 };
+                cross.SetResourceReference(Shape.FillProperty, "DangerBrush");
+                Canvas.SetLeft(cross, x0);
+                Canvas.SetTop(cross, height / 2 - 1);
+                ClipStrip.Children.Add(cross);
+            }
+            if (selected)
+            {
+                var outline = new Rectangle
+                {
+                    Width = Math.Max(2, x1 - x0), Height = height, Stroke = WhiteBrush, StrokeThickness = 2,
+                    RadiusX = 3, RadiusY = 3, Fill = SelectedSegmentFill
+                };
+                Canvas.SetLeft(outline, x0);
+                ClipStrip.Children.Add(outline);
+            }
+        }
+
+        // Cut markers.
+        foreach (var cut in clip.VisibleCuts)
+        {
+            var x = Math.Round(TimeToX(cut));
+            var marker = new Rectangle { Width = 2, Height = height, Fill = WhiteBrush, Opacity = 0.95 };
+            Canvas.SetLeft(marker, x - 1);
+            ClipStrip.Children.Add(marker);
+            var notch = new Polygon { Points = [new Point(0, 0), new Point(8, 0), new Point(4, 4)], Fill = WhiteBrush, Opacity = 0.95 };
+            Canvas.SetLeft(notch, x - 4);
+            ClipStrip.Children.Add(notch);
+        }
+
+        // Trim handles.
+        foreach (var (x, left) in new[] { (startX, true), (endX - TrimHandleWidth, false) })
+        {
+            var handle = new Border
+            {
+                Width = TrimHandleWidth,
+                Height = height,
+                Background = WhiteBrush,
+                CornerRadius = left ? new CornerRadius(4, 0, 0, 4) : new CornerRadius(0, 4, 4, 0),
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.SizeWE
+            };
+            handle.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
+            var grip = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            for (var i = 0; i < 2; i++)
+            {
+                var line = new Rectangle { Width = 1.5, Height = 9, Margin = new Thickness(0.75, 0, 0.75, 0) };
+                line.SetResourceReference(Shape.FillProperty, "AccentBrush");
+                grip.Children.Add(line);
+            }
+            handle.Child = grip;
+            Canvas.SetLeft(handle, Math.Clamp(x, 0, Math.Max(0, width - TrimHandleWidth)));
+            ClipStrip.Children.Add(handle);
+        }
+    }
+
+    // ---------------------------------------------------------------- ruler rendering
 
     private void DrawRuler()
     {
@@ -181,8 +399,11 @@ public sealed partial class MaskTimeline : UserControl
         if (Duration <= TimeSpan.Zero || width < 40) return;
 
         var step = ChooseTickStep(total);
-        for (var t = 0d; t <= total + 1e-6; t += step)
+        // Index-based so float accumulation cannot produce two ticks that round to the same label.
+        var majorCount = (int)Math.Floor(total / step + 1e-6);
+        for (var i = 0; i <= majorCount; i++)
         {
+            var t = i * step;
             var x = Math.Round(t / total * width);
             var tick = new Rectangle { Width = 1, Height = 5 };
             tick.SetResourceReference(Shape.FillProperty, "MutedTextBrush");
@@ -190,11 +411,10 @@ public sealed partial class MaskTimeline : UserControl
             Canvas.SetTop(tick, Ruler.Height - 6);
             Ruler.Children.Add(tick);
 
-            var label = new TextBlock { Text = FormatTick(t), FontSize = 10 };
-            label.SetResourceReference(TextBlock.ForegroundProperty, "MutedTextBrush");
-            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var (label, labelWidth) = TickLabel(FormatTick(t, step));
+            if (label.Parent is not null) continue;   // same text twice in one pass (cannot happen with index-based ticks, but never re-parent)
             var labelX = x + 3;
-            if (labelX + label.DesiredSize.Width > width) labelX = x - label.DesiredSize.Width - 3;
+            if (labelX + labelWidth > width) labelX = x - labelWidth - 3;
             if (labelX < 0) continue;
             Canvas.SetLeft(label, labelX);
             Canvas.SetTop(label, 0);
@@ -202,16 +422,32 @@ public sealed partial class MaskTimeline : UserControl
         }
 
         // Minor ticks between labels.
-        var minor = step / (step >= 60 ? 4 : 5);
-        for (var t = minor; t < total; t += minor)
+        var divisions = step >= 60 ? 4 : 5;
+        var minor = step / divisions;
+        var minorCount = (int)Math.Floor(total / minor + 1e-6);
+        for (var i = 1; i <= minorCount; i++)
         {
-            if (Math.Abs(t % step) < 1e-6 || Math.Abs(step - t % step) < 1e-6) continue;
+            if (i % divisions == 0) continue;
+            var t = i * minor;
+            if (t >= total) break;
             var tick = new Rectangle { Width = 1, Height = 2, Opacity = 0.7 };
             tick.SetResourceReference(Shape.FillProperty, "MutedTextBrush");
             Canvas.SetLeft(tick, Math.Round(t / total * width));
             Canvas.SetTop(tick, Ruler.Height - 3);
             Ruler.Children.Add(tick);
         }
+    }
+
+    /// <summary>One measured TextBlock per distinct label text, reused across ruler rebuilds.</summary>
+    private (TextBlock Label, double Width) TickLabel(string text)
+    {
+        if (_tickLabels.TryGetValue(text, out var cached)) return cached;
+        var label = new TextBlock { Text = text, FontSize = 11 };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "MutedTextBrush");
+        label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var entry = (label, label.DesiredSize.Width);
+        _tickLabels[text] = entry;
+        return entry;
     }
 
     private static double ChooseTickStep(double totalSeconds)
@@ -225,25 +461,33 @@ public sealed partial class MaskTimeline : UserControl
         return candidates[^1] * Math.Ceiling(totalSeconds / (candidates[^1] * 8));
     }
 
-    private static string FormatTick(double seconds)
+    /// <summary>
+    /// Compact tick text: <c>m:ss</c> under an hour, <c>h:mm:ss</c> above, and tenths (<c>0:00.5</c>) when the
+    /// tick step is finer than a second so short clips do not show the same label twice.
+    /// </summary>
+    private static string FormatTick(double seconds, double step)
     {
-        var span = TimeSpan.FromSeconds(seconds);
-        return span.TotalHours >= 1
-            ? $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}"
-            : $"{(int)span.TotalMinutes:00}:{span.Seconds:00}";
+        var span = TimeSpan.FromSeconds(Math.Round(seconds, 3));
+        var hours = (int)span.TotalHours;
+        var body = hours >= 1
+            ? $"{hours}:{span.Minutes:00}:{span.Seconds:00}"
+            : $"{span.Minutes}:{span.Seconds:00}";
+        return step < 1 ? $"{body}.{span.Milliseconds / 100}" : body;
     }
+
+    // ---------------------------------------------------------------- lane rendering
 
     private void DrawLanes()
     {
         Lanes.Children.Clear();
-        var regions = RegionList;
+        var count = RegionCount;
         var width = TrackWidth;
         Lanes.Width = width;
-        Lanes.Height = Math.Max(1, regions.Count) * LaneHeight;
+        Lanes.Height = count * LaneHeight;
 
-        for (var index = 0; index < regions.Count; index++)
+        for (var index = 0; index < count; index++)
         {
-            var region = regions[index];
+            var region = RegionAt(index);
             var top = index * LaneHeight;
             var selected = ReferenceEquals(region, SelectedRegion);
 
@@ -271,26 +515,12 @@ public sealed partial class MaskTimeline : UserControl
                 Height = LaneHeight - BarInset * 2,
                 CornerRadius = new CornerRadius(3),
                 ClipToBounds = true,
-                Opacity = region.Enabled ? (entire ? 0.75 : 1) : 0.4,
+                Opacity = region.Enabled ? 1 : 0.4,
                 BorderThickness = new Thickness(selected ? 0 : 1),
                 Tag = region
             };
-            bar.SetResourceReference(Border.BackgroundProperty, selected ? "AccentBrush" : (entire ? "TimelineHatchBrush" : "SurfaceRaisedBrush"));
+            bar.SetResourceReference(Border.BackgroundProperty, selected ? "AccentBrush" : "AccentSoftBrush");
             bar.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
-            if (selected && entire) bar.Background = BuildSelectedHatch();
-
-            var label = new TextBlock
-            {
-                Text = region.Name,
-                FontSize = 10.5,
-                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(selected && !entire ? HandleWidth + 3 : 6, 0, 4, 0),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            if (selected) label.Foreground = Brushes.White;
-            else label.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
-            bar.Child = label;
 
             Canvas.SetLeft(bar, startX);
             Canvas.SetTop(bar, top + BarInset);
@@ -304,33 +534,26 @@ public sealed partial class MaskTimeline : UserControl
                 {
                     Width = HandleWidth,
                     Height = LaneHeight - BarInset * 2,
-                    Background = Brushes.White,
+                    Background = WhiteBrush,
                     Opacity = 0.92,
                     CornerRadius = left ? new CornerRadius(3, 0, 0, 3) : new CornerRadius(0, 3, 3, 0),
+                    BorderThickness = new Thickness(1),
                     Cursor = Cursors.SizeWE
                 };
                 handle.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
-                handle.BorderThickness = new Thickness(1);
                 var grip = new Rectangle { Width = 1.5, Height = 6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 grip.SetResourceReference(Shape.FillProperty, "AccentBrush");
                 handle.Child = grip;
-                Canvas.SetLeft(handle, Math.Clamp(x, 0, width - HandleWidth));
+                Canvas.SetLeft(handle, Math.Clamp(x, 0, Math.Max(0, width - HandleWidth)));
                 Canvas.SetTop(handle, top + BarInset);
                 Lanes.Children.Add(handle);
             }
         }
     }
 
-    private Brush BuildSelectedHatch()
+    private void TrackLabel_Click(object sender, RoutedEventArgs e)
     {
-        var accent = TryFindResource("AccentBrush") as SolidColorBrush;
-        var color = accent?.Color ?? Color.FromRgb(0x6D, 0x8D, 0xFF);
-        var group = new DrawingGroup();
-        group.Children.Add(new GeometryDrawing(new SolidColorBrush(color) { Opacity = 0.65 }, null, new RectangleGeometry(new Rect(0, 0, 8, 8))));
-        group.Children.Add(new GeometryDrawing(null, new Pen(new SolidColorBrush(Colors.White) { Opacity = 0.35 }, 1.5), Geometry.Parse("M -2,8 L 8,-2 M 2,10 L 10,2")));
-        var brush = new DrawingBrush(group) { TileMode = TileMode.Tile, Viewport = new Rect(0, 0, 8, 8), ViewportUnits = BrushMappingMode.Absolute };
-        brush.Freeze();
-        return brush;
+        if (sender is Button { DataContext: BlurRegion region }) SetCurrentValue(SelectedRegionProperty, region);
     }
 
     private void UpdatePlayhead()
@@ -340,7 +563,7 @@ public sealed partial class MaskTimeline : UserControl
         Playhead.Visibility = PlayheadCap.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) return;
         var x = Math.Round(TimeToX(Position));
-        var height = Math.Max(0, Ruler.ActualHeight + LaneScroller.ActualHeight);
+        var height = Math.Max(0, Ruler.ActualHeight + ClipStrip.ActualHeight + ClipStrip.Margin.Top + ClipStrip.Margin.Bottom + LaneScroller.ActualHeight);
         Playhead.Height = height;
         Canvas.SetLeft(Playhead, Math.Clamp(x - 1, 0, Math.Max(0, TrackWidth - 2)));
         Canvas.SetTop(Playhead, 0);
@@ -355,14 +578,15 @@ public sealed partial class MaskTimeline : UserControl
         if (Duration <= TimeSpan.Zero) return;
         _rulerScrubbing = true;
         Ruler.CaptureMouse();
-        SeekRequested?.Invoke(this, Snap(XToTime(e.GetPosition(Root).X)));
+        ScrubStarted?.Invoke(this, EventArgs.Empty);
+        SeekRequested?.Invoke(this, Snap(XToTime(e.GetPosition(Ruler).X)));
         e.Handled = true;
     }
 
     private void Ruler_MouseMove(object sender, MouseEventArgs e)
     {
         if (!_rulerScrubbing || e.LeftButton != MouseButtonState.Pressed) return;
-        SeekRequested?.Invoke(this, Snap(XToTime(e.GetPosition(Root).X)));
+        SeekRequested?.Invoke(this, Snap(XToTime(e.GetPosition(Ruler).X)));
     }
 
     private void Ruler_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -370,39 +594,154 @@ public sealed partial class MaskTimeline : UserControl
         if (!_rulerScrubbing) return;
         _rulerScrubbing = false;
         Ruler.ReleaseMouseCapture();
+        ScrubCompleted?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void Ruler_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (!_rulerScrubbing) return;
+        _rulerScrubbing = false;
+        ScrubCompleted?.Invoke(this, EventArgs.Empty);
+    }
+
+    // ---------------------------------------------------------------- clip strip interaction
+
+    private DragMode TrimHitTest(double x)
+    {
+        if (ClipModel is null || Duration <= TimeSpan.Zero) return DragMode.None;
+        var startX = TimeToX(ClipModel.TrimStart);
+        var endX = TimeToX(ClipModel.TrimEnd);
+        // When both handles sit on top of each other prefer the one on the side the pointer is on.
+        var onStart = x >= startX - HandleHitSlop && x <= startX + TrimHandleWidth + HandleHitSlop;
+        var onEnd = x >= endX - TrimHandleWidth - HandleHitSlop && x <= endX + HandleHitSlop;
+        if (onStart && onEnd) return x < (startX + endX) / 2 ? DragMode.TrimStart : DragMode.TrimEnd;
+        if (onStart) return DragMode.TrimStart;
+        if (onEnd) return DragMode.TrimEnd;
+        return DragMode.None;
+    }
+
+    private void ClipStrip_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (ClipModel is null || Duration <= TimeSpan.Zero) return;
+        var point = e.GetPosition(ClipStrip);
+        var mode = TrimHitTest(point.X);
+        if (mode != DragMode.None)
+        {
+            _dragMode = mode;
+            _trimOriginal = mode == DragMode.TrimStart ? ClipModel.TrimStart : ClipModel.TrimEnd;
+            _dragAnchorTime = XToTime(point.X);
+            _dragStarted = false;             // EditStarting is deferred to the first move that asks for a new value
+            ClipStrip.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
+
+        // Click on a segment: select it (deselecting any mask) and park the playhead there.
+        var time = XToTime(point.X);
+        var segment = ClipModel.SegmentAt(time);
+        if (segment is not null)
+        {
+            SelectedRegion = null;
+            SelectedSegment = segment.Range;
+        }
+        SeekRequested?.Invoke(this, Snap(time));
+        e.Handled = true;
+    }
+
+    private void ClipStrip_MouseMove(object sender, MouseEventArgs e)
+    {
+        var point = e.GetPosition(ClipStrip);
+        if (_dragMode is not (DragMode.TrimStart or DragMode.TrimEnd))
+        {
+            ClipStrip.Cursor = TrimHitTest(point.X) != DragMode.None ? Cursors.SizeWE : Cursors.Hand;
+            return;
+        }
+        if (ClipModel is null) return;
+        var snap = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+        var target = _trimOriginal + (XToTime(point.X) - _dragAnchorTime);
+        target = snap ? SnapWhole(target) : Magnet(target);
+        var isStart = _dragMode == DragMode.TrimStart;
+        if (target == (isStart ? ClipModel.TrimStart : ClipModel.TrimEnd)) return;
+        if (!_dragStarted)
+        {
+            // Raised before the first write so the host's snapshot still holds the untouched clip.
+            _dragStarted = true;
+            EditStarting?.Invoke(this, EventArgs.Empty);
+        }
+        if (isStart) ClipModel.SetTrimStart(target); else ClipModel.SetTrimEnd(target);
+    }
+
+    private void ClipStrip_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_dragMode is not (DragMode.TrimStart or DragMode.TrimEnd)) return;
+        FinishTrimDrag();
+        e.Handled = true;
+    }
+
+    /// <summary>Alt+Tab, a message box or a popup stealing capture ends the drag where it is instead of leaving it live.</summary>
+    private void ClipStrip_LostMouseCapture(object sender, MouseEventArgs e) => FinishTrimDrag();
+
+    private void FinishTrimDrag()
+    {
+        if (_dragMode is not (DragMode.TrimStart or DragMode.TrimEnd)) return;
+        // Clear the state *before* releasing capture: ReleaseMouseCapture raises LostMouseCapture synchronously,
+        // which re-enters this method and must see an idle control.
+        var started = _dragStarted;
+        _dragMode = DragMode.None;
+        _dragStarted = false;
+        if (ClipStrip.IsMouseCaptured) ClipStrip.ReleaseMouseCapture();
+        ClipStrip.Cursor = Cursors.Hand;
+        if (started) EditCompleted?.Invoke(this, EventArgs.Empty);
     }
 
     // ---------------------------------------------------------------- lane interaction
 
+    /// <summary>
+    /// Which part of a custom-range bar is under <paramref name="x"/>. When the bar is so short that both handle
+    /// zones overlap, the pointer's side of the midpoint decides (same rule as the clip strip's trim handles).
+    /// </summary>
+    private DragMode LaneHitTest(BlurRegion region, double x)
+    {
+        if (region.TimingMode != MaskTimingMode.CustomRange || Duration <= TimeSpan.Zero) return DragMode.None;
+        var (startX, endX) = BarExtent(region);
+        var onStart = x >= startX - HandleHitSlop && x <= startX + HandleWidth + HandleHitSlop;
+        var onEnd = x >= endX - HandleWidth - HandleHitSlop && x <= endX + HandleHitSlop;
+        if (onStart && onEnd) return x < (startX + endX) / 2 ? DragMode.ResizeStart : DragMode.ResizeEnd;
+        if (onStart) return DragMode.ResizeStart;
+        if (onEnd) return DragMode.ResizeEnd;
+        return x > startX && x < endX ? DragMode.Move : DragMode.None;
+    }
+
     private void Lanes_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         var point = e.GetPosition(Lanes);
-        var regions = RegionList;
         var index = (int)Math.Floor(point.Y / LaneHeight);
-        if (index < 0 || index >= regions.Count)
+        if (index < 0 || index >= RegionCount)
         {
             if (Duration > TimeSpan.Zero) SeekRequested?.Invoke(this, Snap(XToTime(point.X)));
             return;
         }
 
-        var region = regions[index];
-        var wasSelected = ReferenceEquals(region, SelectedRegion);
-        if (!wasSelected) SelectedRegion = region;
-
+        var region = RegionAt(index);
+        SelectedSegment = null;
         var (startX, endX) = BarExtent(region);
-        var mode = DragMode.None;
-        if (region.TimingMode == MaskTimingMode.CustomRange && Duration > TimeSpan.Zero)
+        var insideBar = point.X >= startX && point.X <= endX;
+
+        if (!ReferenceEquals(region, SelectedRegion))
         {
-            if (point.X >= startX - HandleHitSlop && point.X <= startX + HandleWidth + HandleHitSlop) mode = DragMode.ResizeStart;
-            else if (point.X >= endX - HandleWidth - HandleHitSlop && point.X <= endX + HandleHitSlop) mode = DragMode.ResizeEnd;
-            else if (point.X > startX && point.X < endX) mode = DragMode.Move;
+            // First press on an unselected lane only selects it (plus a seek when it lands beside the bar);
+            // move/resize drags start from the next press, once the handles are visible.
+            SelectedRegion = region;
+            if (!insideBar && Duration > TimeSpan.Zero) SeekRequested?.Invoke(this, Snap(XToTime(point.X)));
+            e.Handled = true;
+            return;
         }
 
+        var mode = LaneHitTest(region, point.X);
         if (mode == DragMode.None)
         {
-            // Click outside the bar on a lane: select + seek.
-            var inside = point.X >= startX && point.X <= endX;
-            if (!inside && Duration > TimeSpan.Zero) SeekRequested?.Invoke(this, Snap(XToTime(point.X)));
+            // Click beside the bar on the selected lane: seek.
+            if (!insideBar && Duration > TimeSpan.Zero) SeekRequested?.Invoke(this, Snap(XToTime(point.X)));
             e.Handled = true;
             return;
         }
@@ -411,9 +750,8 @@ public sealed partial class MaskTimeline : UserControl
         _dragRegion = region;
         _dragOriginalStart = region.Start;
         _dragOriginalEnd = region.End;
-        _dragStartX = point.X;
-        _dragChanged = false;
-        EditStarting?.Invoke(this, EventArgs.Empty);
+        _dragAnchorTime = XToTime(point.X);
+        _dragStarted = false;                 // EditStarting is deferred to the first move that changes the range
         Lanes.CaptureMouse();
         e.Handled = true;
     }
@@ -429,8 +767,9 @@ public sealed partial class MaskTimeline : UserControl
         if (_dragRegion is null) return;
 
         var snap = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
-        var deltaSeconds = (point.X - _dragStartX) / TrackWidth * TotalSeconds;
+        var delta = XToTime(point.X) - _dragAnchorTime;   // re-derived from the current width, so a resize mid-drag cannot jump
         var duration = Duration;
+        var minimum = BlurRegion.MinimumRangeLength;
         var length = _dragOriginalEnd - _dragOriginalStart;
         TimeSpan newStart = _dragOriginalStart, newEnd = _dragOriginalEnd;
 
@@ -438,91 +777,110 @@ public sealed partial class MaskTimeline : UserControl
         {
             case DragMode.Move:
             {
-                var start = _dragOriginalStart + TimeSpan.FromSeconds(deltaSeconds);
+                var start = _dragOriginalStart + delta;
                 start = snap ? SnapWhole(start) : MagnetMove(start, length);
-                var maxStart = duration - length;
-                if (maxStart < TimeSpan.Zero) maxStart = TimeSpan.Zero;
-                start = Clamp(start, TimeSpan.Zero, maxStart);
-                newStart = start;
-                newEnd = start + length;
+                var maxStart = TimeSpanExtensions.Max(duration - length, TimeSpan.Zero);
+                newStart = start.Clamp(TimeSpan.Zero, maxStart);
+                newEnd = newStart + length;
                 break;
             }
             case DragMode.ResizeStart:
             {
-                var start = _dragOriginalStart + TimeSpan.FromSeconds(deltaSeconds);
+                var start = _dragOriginalStart + delta;
                 start = snap ? SnapWhole(start) : Magnet(start);
-                var maxStart = _dragOriginalEnd - MinimumLength;
-                if (maxStart < TimeSpan.Zero) maxStart = TimeSpan.Zero;
-                newStart = Clamp(start, TimeSpan.Zero, maxStart);
+                var maxStart = TimeSpanExtensions.Max(_dragOriginalEnd - minimum, TimeSpan.Zero);
+                newStart = start.Clamp(TimeSpan.Zero, maxStart);
                 break;
             }
             case DragMode.ResizeEnd:
             {
-                var end = _dragOriginalEnd + TimeSpan.FromSeconds(deltaSeconds);
+                var end = _dragOriginalEnd + delta;
                 end = snap ? SnapWhole(end) : Magnet(end);
-                var minEnd = _dragOriginalStart + MinimumLength;
-                if (minEnd > duration) minEnd = duration;
-                newEnd = Clamp(end, minEnd, duration);
+                var minEnd = TimeSpanExtensions.Min(_dragOriginalStart + minimum, duration);
+                newEnd = end.Clamp(minEnd, duration);
                 break;
             }
         }
 
         if (newEnd < newStart) newEnd = newStart;
-        if (newStart != _dragRegion.Start || newEnd != _dragRegion.End)
+        if (newStart == _dragRegion.Start && newEnd == _dragRegion.End) return;
+        if (!_dragStarted)
         {
-            // Order the writes so Start <= End holds at every intermediate step.
-            if (newStart > _dragRegion.End) { _dragRegion.End = newEnd; _dragRegion.Start = newStart; }
-            else { _dragRegion.Start = newStart; _dragRegion.End = newEnd; }
-            _dragChanged = true;
+            // Raised before the first write so the host's snapshot still holds the untouched range.
+            _dragStarted = true;
+            EditStarting?.Invoke(this, EventArgs.Empty);
         }
+        // SetRange orders the two writes so Start <= End holds for every observer; the lanes redraw once, here,
+        // instead of once per property.
+        _selfMutating = true;
+        try { _dragRegion.SetRange(newStart, newEnd); }
+        finally { _selfMutating = false; }
+        RedrawLanes();
     }
 
     private void Lanes_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_dragMode == DragMode.None) return;
-        Lanes.ReleaseMouseCapture();
-        // Releasing capture normally raises LostMouseCapture; finish here too in case the capture was never
-        // acquired, otherwise the drag would stay live and keep resizing the region with no button pressed.
+        if (_dragMode is DragMode.None or DragMode.TrimStart or DragMode.TrimEnd) return;
         FinishDrag();
         e.Handled = true;
     }
 
+    /// <summary>Alt+Tab, a message box or a popup stealing capture ends the drag where it is instead of leaving it live.</summary>
     private void Lanes_LostMouseCapture(object sender, MouseEventArgs e) => FinishDrag();
 
     private void FinishDrag()
     {
-        if (_dragMode == DragMode.None) return;
-        var changed = _dragChanged && _dragRegion is not null &&
-                      (_dragRegion.Start != _dragOriginalStart || _dragRegion.End != _dragOriginalEnd);
+        if (_dragMode is DragMode.None or DragMode.TrimStart or DragMode.TrimEnd) return;
+        // Clear the state *before* releasing capture (see FinishTrimDrag).
+        var started = _dragStarted;
         _dragMode = DragMode.None;
         _dragRegion = null;
-        _dragChanged = false;
+        _dragStarted = false;
+        if (Lanes.IsMouseCaptured) Lanes.ReleaseMouseCapture();
         Lanes.Cursor = Cursors.Arrow;
-        if (changed) EditCompleted?.Invoke(this, EventArgs.Empty);
+        if (started) EditCompleted?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Aborts a lane drag whose region was deselected or removed underneath it: the range snaps back, then the drag ends normally.</summary>
+    private void CancelLaneDrag()
+    {
+        if (_dragMode is DragMode.None or DragMode.TrimStart or DragMode.TrimEnd || _dragRegion is null) return;
+        var region = _dragRegion;
+        var started = _dragStarted;
+        _dragMode = DragMode.None;
+        _dragRegion = null;
+        _dragStarted = false;
+        if (started)
+        {
+            _selfMutating = true;
+            try { region.SetRange(_dragOriginalStart, _dragOriginalEnd); }
+            finally { _selfMutating = false; }
+        }
+        if (Lanes.IsMouseCaptured) Lanes.ReleaseMouseCapture();
+        Lanes.Cursor = Cursors.Arrow;
+        if (started) EditCompleted?.Invoke(this, EventArgs.Empty);
     }
 
     private Cursor HoverCursor(Point point)
     {
-        var regions = RegionList;
         var index = (int)Math.Floor(point.Y / LaneHeight);
-        if (index < 0 || index >= regions.Count) return Cursors.Arrow;
-        var region = regions[index];
-        if (!ReferenceEquals(region, SelectedRegion) || region.TimingMode != MaskTimingMode.CustomRange) return Cursors.Hand;
-        var (startX, endX) = BarExtent(region);
-        if (point.X >= startX - HandleHitSlop && point.X <= startX + HandleWidth + HandleHitSlop) return Cursors.SizeWE;
-        if (point.X >= endX - HandleWidth - HandleHitSlop && point.X <= endX + HandleHitSlop) return Cursors.SizeWE;
-        if (point.X > startX && point.X < endX) return Cursors.SizeAll;
-        return Cursors.Hand;
+        if (index < 0 || index >= RegionCount) return Cursors.Arrow;
+        var region = RegionAt(index);
+        if (!ReferenceEquals(region, SelectedRegion)) return Cursors.Hand;   // unselected lanes only select on click
+        return LaneHitTest(region, point.X) switch
+        {
+            DragMode.ResizeStart or DragMode.ResizeEnd => Cursors.SizeWE,
+            DragMode.Move => Cursors.SizeAll,
+            _ => Cursors.Hand
+        };
     }
 
     // ---------------------------------------------------------------- time helpers
 
     private TimeSpan Snap(TimeSpan time) =>
-        (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift ? Clamp(SnapWhole(time), TimeSpan.Zero, Duration) : time;
+        (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift ? SnapWhole(time).Clamp(TimeSpan.Zero, Duration) : time;
 
     private static TimeSpan SnapWhole(TimeSpan time) => TimeSpan.FromSeconds(Math.Round(time.TotalSeconds));
-
-    private const double MagnetPixels = 7;
 
     /// <summary>Snaps <paramref name="time"/> to the playhead when within a few pixels of it.</summary>
     private TimeSpan Magnet(TimeSpan time) =>
@@ -537,6 +895,10 @@ public sealed partial class MaskTimeline : UserControl
         return snappedEnd - length;
     }
 
-    private static TimeSpan Clamp(TimeSpan value, TimeSpan min, TimeSpan max) =>
-        value < min ? min : value > max ? max : value;
+    private static SolidColorBrush Frozen(Color color, double opacity)
+    {
+        var brush = new SolidColorBrush(color) { Opacity = opacity };
+        brush.Freeze();
+        return brush;
+    }
 }

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using BlurEditor.Models;
 using BlurEditor.Services;
@@ -14,7 +15,8 @@ namespace BlurEditor;
 /// </summary>
 public partial class MainWindow
 {
-    private static readonly TimeSpan MinimumRangeLength = TimeSpan.FromSeconds(0.1);
+    /// <summary>Normalized offset applied to a duplicate so it does not sit exactly on top of the original.</summary>
+    private const double DuplicateOffset = 0.02;
 
     // ---------------------------------------------------------------- undo capture pattern
 
@@ -23,10 +25,16 @@ public partial class MainWindow
     private void CommitPendingEdit()
     {
         if (_pendingEdit is null) return;
+        var clipChanged = _pendingEdit.Clip.Fingerprint != _session.Clip.Fingerprint;
         _history.Record(_pendingEdit, _session.Capture());
         _pendingEdit = null;
+        if (clipChanged)
+        {
+            SetStatus($"Clip {Timecode.Format(_session.Clip.TrimStart)} – {Timecode.Format(_session.Clip.TrimEnd)} · output {Timecode.Format(_session.Clip.OutputDuration)}");
+            return;
+        }
         var count = _session.Regions.Count;
-        StatusText.Text = count == 0 ? "All masks removed" : $"{count} mask{(count == 1 ? string.Empty : "s")}";
+        SetStatus(count == 0 ? "All masks removed" : $"{count} mask{(count == 1 ? string.Empty : "s")}");
     }
 
     /// <summary>Applies one change to the selected mask as a single undo entry; captures <c>before</c> prior to mutating.</summary>
@@ -42,25 +50,40 @@ public partial class MainWindow
     private void Inspector_EditCompleted(object? sender, EventArgs e) => CommitPendingEdit();
     private void Timeline_EditStarting(object? sender, EventArgs e) => BeginPendingEdit();
     private void Timeline_EditCompleted(object? sender, EventArgs e) => CommitPendingEdit();
-    private void Inspector_StatusMessage(object? sender, string message) => StatusText.Text = message;
+    private void RefreshHistoryButtons()
+    {
+        UndoButton.IsEnabled = !IsExporting && _history.CanUndo;
+        RedoButton.IsEnabled = !IsExporting && _history.CanRedo;
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e) => Undo();
+    private void Redo_Click(object sender, RoutedEventArgs e) => Redo();
+
+    private void StageMode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (VideoEditor is not null) VideoEditor.CleanPreview = ReferenceEquals(sender, PreviewMode);
+    }
+    private void Inspector_StatusMessage(object? sender, string message) => SetStatus(message);
     private void Inspector_SetToPlayheadRequested(object? sender, bool isStart) { if (isStart) SetSelectedStart(); else SetSelectedEnd(); }
 
     private void Undo()
     {
+        VideoEditor.CancelInteraction();   // a live drag would otherwise commit on top of the restored snapshot
         var snapshot = _history.Undo();
         if (snapshot is null) return;
         _pendingEdit = null;
         _session.Apply(snapshot);
-        StatusText.Text = "Undo";
+        SetStatus("Undo");
     }
 
     private void Redo()
     {
+        VideoEditor.CancelInteraction();
         var snapshot = _history.Redo();
         if (snapshot is null) return;
         _pendingEdit = null;
         _session.Apply(snapshot);
-        StatusText.Text = "Redo";
+        SetStatus("Redo");
     }
 
     // ---------------------------------------------------------------- selection sync
@@ -74,9 +97,10 @@ public partial class MainWindow
     private void SyncSelectionUi()
     {
         var region = _session.SelectedRegion;
+        if (region is not null) Timeline.SelectedSegment = null;
         Inspector.Region = region;
-        DeleteButton.IsEnabled = region is not null;
-        DuplicateButton.IsEnabled = region is not null;
+        DeleteButton.IsEnabled = region is not null && !IsExporting;
+        DuplicateButton.IsEnabled = region is not null && !IsExporting;
     }
 
     private void MaskList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -84,12 +108,20 @@ public partial class MainWindow
         if (_session.SelectedRegion is not null) Inspector.FocusName();
     }
 
+    private void MaskEnabled_Click(object sender, RoutedEventArgs e)
+    {
+        if (IsExporting || sender is not CheckBox { DataContext: BlurRegion region, IsChecked: bool enabled }) return;
+        var before = _session.Capture();
+        region.Enabled = enabled;
+        _history.Record(before, _session.Capture());
+    }
+
     private void SelectNextMask()
     {
         if (_session.Regions.Count == 0) return;
         var index = _session.SelectedRegion is null ? 0 : _session.Regions.IndexOf(_session.SelectedRegion) + 1;
         _session.SelectedRegion = _session.Regions[index % _session.Regions.Count];
-        StatusText.Text = $"Selected {_session.SelectedRegion.Name}";
+        SetStatus($"Selected {_session.SelectedRegion.Name}");
     }
 
     private void SelectPreviousMask()
@@ -98,7 +130,7 @@ public partial class MainWindow
         var index = _session.SelectedRegion is null ? _session.Regions.Count - 1 : _session.Regions.IndexOf(_session.SelectedRegion) - 1;
         if (index < 0) index = _session.Regions.Count - 1;
         _session.SelectedRegion = _session.Regions[index];
-        StatusText.Text = $"Selected {_session.SelectedRegion.Name}";
+        SetStatus($"Selected {_session.SelectedRegion.Name}");
     }
 
     // ---------------------------------------------------------------- create / duplicate / delete
@@ -113,14 +145,14 @@ public partial class MainWindow
         var duplicate = original.CloneWithNewId();
         var bounds = original.Bounds;
         duplicate.Bounds = new NormalizedRect(
-            Math.Max(0, Math.Min(bounds.X + 0.02, 1 - bounds.Width)),
-            Math.Max(0, Math.Min(bounds.Y + 0.02, 1 - bounds.Height)),
+            Math.Max(0, Math.Min(bounds.X + DuplicateOffset, 1 - bounds.Width)),
+            Math.Max(0, Math.Min(bounds.Y + DuplicateOffset, 1 - bounds.Height)),
             bounds.Width,
             bounds.Height);
         _session.Regions.Add(duplicate);
         _session.SelectedRegion = duplicate;
         _history.Record(before, _session.Capture());
-        StatusText.Text = $"Duplicated as {duplicate.Name}";
+        SetStatus($"Duplicated as {duplicate.Name}");
     }
 
     private void DeleteSelectedMask()
@@ -137,7 +169,7 @@ public partial class MainWindow
         var before = _session.Capture();
         _session.RemoveSelected();
         _history.Record(before, _session.Capture());
-        StatusText.Text = "Mask deleted";
+        SetStatus("Mask deleted");
     }
 
     // ---------------------------------------------------------------- nudge
@@ -163,31 +195,29 @@ public partial class MainWindow
     {
         if (_session.SelectedRegion is not { } region || _session.Video is not { } video) return;
         var end = region.TimingMode == MaskTimingMode.CustomRange && region.End > TimeSpan.Zero ? region.End : video.Duration;
-        var latestStart = end - MinimumRangeLength;
+        var latestStart = end - BlurRegion.MinimumRangeLength;
         if (latestStart < TimeSpan.Zero) latestStart = TimeSpan.Zero;
         var start = _session.CurrentTime > latestStart ? latestStart : _session.CurrentTime;
         CommitRegionChange(r =>
         {
-            r.Start = start;
-            r.End = end;
+            r.SetRange(start, end);
             r.TimingMode = MaskTimingMode.CustomRange;
         });
-        StatusText.Text = $"Start set to {Timecode.Format(start)}";
+        SetStatus($"Start set to {Timecode.Format(start)}");
     }
 
     private void SetSelectedEnd()
     {
         if (_session.SelectedRegion is not { } region || _session.Video is not { } video) return;
-        var earliestEnd = region.Start + MinimumRangeLength;
+        var earliestEnd = region.Start + BlurRegion.MinimumRangeLength;
         if (earliestEnd > video.Duration) earliestEnd = video.Duration;
         var end = _session.CurrentTime < earliestEnd ? earliestEnd : _session.CurrentTime;
         CommitRegionChange(r =>
         {
-            r.End = end;
-            if (r.Start > r.End) r.Start = r.End;
+            r.SetRange(r.Start > end ? end : r.Start, end);
             r.TimingMode = MaskTimingMode.CustomRange;
         });
-        StatusText.Text = $"End set to {Timecode.Format(end)}";
+        SetStatus($"End set to {Timecode.Format(end)}");
     }
 
     private void CopyCurrentTimecode()
@@ -195,8 +225,8 @@ public partial class MainWindow
         try
         {
             Clipboard.SetText(Timecode.Format(_session.CurrentTime));
-            StatusText.Text = "Timecode copied to clipboard";
+            SetStatus("Timecode copied to clipboard");
         }
-        catch { StatusText.Text = "Could not copy to clipboard"; }
+        catch { SetStatus("Could not copy to clipboard", isError: true); }
     }
 }

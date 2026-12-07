@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using BlurEditor.Models;
 
 namespace BlurEditor.Services;
@@ -10,91 +9,112 @@ public sealed class VideoExporter(
     IVideoEncoder encoder,
     FfmpegFilterGraphBuilder filterBuilder)
 {
+    /// <summary>Characters that make a displayed argument ambiguous in a shell, so it gets quoted like whitespace does.</summary>
+    private const string ShellSensitive = ";'[]()&|<>^";
+
     public async Task<ExportResult> ExportAsync(
         ExportRequest request,
         IProgress<ExportProgress>? progress,
         CancellationToken cancellationToken)
     {
+        string? stagedPath = null;
+        string? command = null;
+        Process? process = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ValidateRequest(request);
             var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(request.OutputPath))!;
             Directory.CreateDirectory(outputDirectory);
             CheckFreeSpace(outputDirectory);
-        }
-        catch (Exception exception)
-        {
-            return ExportResult.Failed(exception.Message, exception.ToString());
-        }
 
-        var arguments = BuildArguments(request);
-        var command = FormatCommand(installation.FfmpegPath, arguments);
-        AppLogger.Info($"FFmpeg export command: {command}");
-        var start = new ProcessStartInfo(installation.FfmpegPath)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            // Keep the extension for format detection. Only a file we exclusively created is eligible for cleanup.
+            var candidate = Path.Combine(outputDirectory, $".blureditor-{Guid.NewGuid():N}.partial{Path.GetExtension(request.OutputPath)}");
+            using (new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            stagedPath = candidate;
+            var arguments = BuildArguments(request with { OutputPath = stagedPath });
+            command = FormatCommand(installation.FfmpegPath, arguments);
+            AppLogger.Info($"FFmpeg export command: {command}");
 
-        var stopwatch = Stopwatch.StartNew();
-        try
-        {
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("FFmpeg could not be started.");
-            using var cancellation = cancellationToken.Register(() => TryKill(process));
+            var stopwatch = Stopwatch.StartNew();
+            process = Process.Start(FfmpegProcess.StartInfo(installation.FfmpegPath, arguments))
+                      ?? throw new InvalidOperationException("FFmpeg could not be started.");
+            var running = process;
+            using var cancellation = cancellationToken.Register(() => FfmpegProcess.Kill(running));
             var errorTask = process.StandardError.ReadToEndAsync();
-            var progressTask = ReadProgressAsync(process, request.Metadata.Duration, stopwatch, progress, cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
+            var progressTask = ReadProgressAsync(process, request.OutputDuration, stopwatch, progress);
+            await process.WaitForExitAsync();
             await progressTask;
             var errors = await errorTask;
-
-            if (process.ExitCode == 0 && File.Exists(request.OutputPath))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (process.ExitCode != 0)
             {
-                progress?.Report(new ExportProgress(1, request.Metadata.Duration, stopwatch.Elapsed));
-                AppLogger.Info($"Export completed in {stopwatch.Elapsed}: {request.OutputPath}");
-                return ExportResult.Completed() with { Command = command };
+                AppLogger.Error($"Export failed ({process.ExitCode}): {errors}");
+                return ExportResult.Failed(FriendlyExportError(errors, process.ExitCode), errors) with { Command = command };
             }
+            if (new FileInfo(stagedPath).Length == 0)
+                return ExportResult.Failed("FFmpeg produced an empty video.", errors) with { Command = command };
 
-            TryDelete(request.OutputPath);
-            var message = FriendlyExportError(errors, process.ExitCode);
-            AppLogger.Error($"Export failed ({process.ExitCode}): {errors}");
-            return ExportResult.Failed(message, errors) with { Command = command };
+            var finalPath = OutputFilenameService.Commit(stagedPath, request.OutputPath, request.CollisionPolicy);
+            stagedPath = null;
+            progress?.Report(new ExportProgress(1, request.OutputDuration, stopwatch.Elapsed));
+            AppLogger.Info($"Export completed in {stopwatch.Elapsed}: {finalPath}");
+            return ExportResult.Completed(finalPath) with { Command = command };
         }
         catch (OperationCanceledException)
         {
-            TryDelete(request.OutputPath);
-            AppLogger.Info("Export cancelled by user; incomplete output removed.");
+            AppLogger.Info("Export cancelled by user.");
             return ExportResult.CancelledByUser();
         }
         catch (Exception exception)
         {
-            TryDelete(request.OutputPath);
             AppLogger.Error("Export process failed", exception);
-            return ExportResult.Failed("FFmpeg could not complete the export.", exception.ToString()) with { Command = command };
+            return ExportResult.Failed(exception.Message, exception.ToString()) with { Command = command };
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                FfmpegProcess.Kill(process);
+                await FfmpegProcess.WaitForExitQuietlyAsync(process);
+                process.Dispose();
+            }
+            if (stagedPath is not null && !await FfmpegProcess.TryDeleteAsync(stagedPath))
+                AppLogger.Error($"Could not remove incomplete output: {stagedPath}");
         }
     }
 
     public IReadOnlyList<string> BuildArguments(ExportRequest request)
     {
+        // When trim/cut is active the audio goes through atrim/concat too, which forces a re-encode (AAC).
+        var cutAudio = request.IsCut && !request.RemoveAudio && request.Metadata.HasAudio;
+        var graph = filterBuilder.Build(request.Metadata, request.Regions, request.KeptRanges);
+        if (cutAudio) graph += ";" + filterBuilder.BuildAudio(request.KeptRanges!);
         var arguments = new List<string>
         {
             "-hide_banner", "-nostdin", "-y", "-i", request.InputPath,
-            "-filter_complex", filterBuilder.Build(request.Metadata, request.Regions),
-            "-map", "[vout]", "-map", "0:a:0?"
+            "-filter_complex", graph,
+            "-map", "[vout]"
         };
+        if (cutAudio) Add(arguments, "-map", "[aout]");
+        else if (!request.RemoveAudio) Add(arguments, "-map", "0:a:0?");
         encoder.AddArguments(arguments, request.Quality, request.Metadata);
+        Add(arguments, "-tag:v", "hvc1");   // QuickTime/iOS only recognise HEVC in MP4 under the hvc1 tag
 
-        if (request.Metadata.HasAudio)
+        if (request.RemoveAudio)
+            Add(arguments, "-an");
+        else if (request.Metadata.HasAudio)
         {
-            if (CanCopyAudioToMp4(request.Metadata.AudioCodec!))
+            if (!cutAudio && CanCopyAudioToMp4(request.Metadata.AudioCodec))
                 Add(arguments, "-c:a", "copy");
             else
                 Add(arguments, "-c:a", "aac", "-b:a", "192k");
         }
+        if (request.OmitSourceMetadata)
+            Add(arguments, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1");
+        else
+            Add(arguments, "-map_metadata", "0");
         Add(arguments,
-            "-map_metadata", "0",
             "-metadata:s:v:0", "rotate=0",
             "-movflags", "+faststart",
             "-progress", "pipe:1",
@@ -106,11 +126,11 @@ public sealed class VideoExporter(
     public static string FormatCommand(string executable, IEnumerable<string> arguments) =>
         string.Join(' ', new[] { QuoteForDisplay(executable) }.Concat(arguments.Select(QuoteForDisplay)));
 
-    private static async Task ReadProgressAsync(Process process, TimeSpan duration, Stopwatch stopwatch,
-        IProgress<ExportProgress>? progress, CancellationToken token)
+    private static async Task ReadProgressAsync(Process process, TimeSpan duration, Stopwatch stopwatch, IProgress<ExportProgress>? progress)
     {
+        // No token here: killing ffmpeg closes the pipe, which ends the loop.
         string? line;
-        while ((line = await process.StandardOutput.ReadLineAsync(token)) is not null)
+        while ((line = await process.StandardOutput.ReadLineAsync()) is not null)
         {
             if (!line.StartsWith("out_time=", StringComparison.Ordinal)) continue;
             var value = line["out_time=".Length..];
@@ -125,8 +145,11 @@ public sealed class VideoExporter(
         if (!File.Exists(request.InputPath)) throw new FileNotFoundException("The source video no longer exists.", request.InputPath);
         if (string.Equals(Path.GetFullPath(request.InputPath), Path.GetFullPath(request.OutputPath), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The output path cannot be the same as the source video.");
+        if (request.CollisionPolicy == OutputCollisionPolicy.Fail && Path.Exists(request.OutputPath))
+            throw new IOException("The output name is already in use. Choose another name or confirm replacement in Export as.");
         foreach (var region in request.Regions.Where(region => region.Enabled && region.TimingMode == MaskTimingMode.CustomRange))
             if (region.Start > region.End) throw new InvalidOperationException($"{region.Name} has a start time after its end time.");
+        if (request.KeptRanges is { Count: 0 }) throw new InvalidOperationException("Everything has been trimmed or cut away; nothing is left to export.");
     }
 
     private static void CheckFreeSpace(string outputDirectory)
@@ -141,20 +164,12 @@ public sealed class VideoExporter(
         catch (ArgumentException) { /* Network and virtual paths may not expose drive information. */ }
     }
 
-    private static bool CanCopyAudioToMp4(string codec) => codec.ToLowerInvariant() is "aac" or "mp3" or "ac3" or "eac3" or "alac";
-    private static void Add(ICollection<string> destination, params string[] values) { foreach (var value in values) destination.Add(value); }
-    private static string QuoteForDisplay(string value) => value.Any(char.IsWhiteSpace) || value.Contains('"')
-        ? $"\"{value.Replace("\"", "\\\"")}\"" : value;
-
-    private static void TryKill(Process process)
-    {
-        try { if (!process.HasExited) process.Kill(true); } catch { }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch (Exception exception) { AppLogger.Error("Could not remove incomplete output", exception); }
-    }
+    /// <summary>Codecs MP4 can carry untouched; an unknown codec (<c>null</c>) is re-encoded instead.</summary>
+    private static bool CanCopyAudioToMp4(string? codec) => codec?.ToLowerInvariant() is "aac" or "mp3" or "ac3" or "eac3" or "alac";
+    private static void Add(ICollection<string> destination, params string[] values) => FfmpegProcess.Add(destination, values);
+    private static string QuoteForDisplay(string value) =>
+        value.Length == 0 || value.Any(c => char.IsWhiteSpace(c) || c == '"' || ShellSensitive.Contains(c))
+            ? $"\"{value.Replace("\"", "\\\"")}\"" : value;
 
     private static string FriendlyExportError(string details, int exitCode)
     {

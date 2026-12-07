@@ -20,9 +20,23 @@ public partial class SettingsWindow : Window
         SelectTag(ThemeCombo, settings.Theme.ToString());
         RememberFoldersCheck.IsChecked = settings.RememberFolders;
         AutoFolderCheck.IsChecked = settings.AutomaticallyShowOutputFolder;
+        OmitMetadataCheck.IsChecked = settings.OmitSourceMetadata;
         FfmpegPathText.Text = settings.FfmpegOverride ?? string.Empty;
         ShowCommandCheck.IsChecked = settings.ShowFfmpegCommand;
-        SourceInitialized += (_, _) => WindowChromeService.Apply(this, ThemeService.IsDark(settings.Theme));
+        // Chrome follows the palette that is live right now (a system-theme switch can land while the dialog is open).
+        SourceInitialized += (_, _) => ApplyWindowChrome();
+        ContentRendered += (_, _) => ApplyWindowChrome();   // caption colours only stick once the window is composed
+        ThemeService.Changed += ApplyWindowChrome;
+        Closed += (_, _) => ThemeService.Changed -= ApplyWindowChrome;
+    }
+
+    private void ApplyWindowChrome() => WindowChromeService.Apply(this, ThemeService.CurrentIsDark);
+
+    internal void FocusMediaTools()
+    {
+        FfmpegPathText.BringIntoView();
+        FfmpegPathText.Focus();
+        FfmpegPathText.SelectAll();
     }
 
     private void BrowseFfmpeg_Click(object sender, RoutedEventArgs e)
@@ -32,6 +46,8 @@ public partial class SettingsWindow : Window
         if (dialog.ShowDialog(this) == true) FfmpegPathText.Text = dialog.FolderName;
     }
 
+    private void FfmpegPathText_TextChanged(object sender, TextChangedEventArgs e) => FfmpegValidationText.Visibility = Visibility.Collapsed;
+
     private void OpenLogs_Click(object sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(AppLogger.LogDirectory);
@@ -40,15 +56,33 @@ public partial class SettingsWindow : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        var ffmpegOverride = string.IsNullOrWhiteSpace(FfmpegPathText.Text) ? null : FfmpegPathText.Text.Trim();
+        if (ffmpegOverride is not null && ValidateFfmpegFolder(ffmpegOverride) is { } problem)
+        {
+            FfmpegValidationText.Text = problem;
+            FfmpegValidationText.Visibility = Visibility.Visible;
+            FfmpegPathText.Focus();
+            return;
+        }
+
         _settings.DefaultBlurStrength = ParseTag<BlurStrength>(DefaultStrengthCombo);
         _settings.ExportQuality = ParseTag<ExportQuality>(QualityCombo);
         _settings.Theme = ParseTag<AppTheme>(ThemeCombo);
         _settings.RememberFolders = RememberFoldersCheck.IsChecked == true;
         _settings.AutomaticallyShowOutputFolder = AutoFolderCheck.IsChecked == true;
-        _settings.FfmpegOverride = string.IsNullOrWhiteSpace(FfmpegPathText.Text) ? null : FfmpegPathText.Text.Trim();
+        _settings.OmitSourceMetadata = OmitMetadataCheck.IsChecked == true;
+        _settings.FfmpegOverride = ffmpegOverride;
         _settings.ShowFfmpegCommand = ShowCommandCheck.IsChecked == true;
         SettingsService.Save(_settings);
         DialogResult = true;
+    }
+
+    /// <summary>The override must be a folder holding both executables; anything else is reported inline instead of failing at the next open.</summary>
+    private static string? ValidateFfmpegFolder(string folder)
+    {
+        if (!Directory.Exists(folder)) return "That folder does not exist. Leave the field empty to use the bundled FFmpeg or the one on PATH.";
+        var missing = new[] { "ffmpeg.exe", "ffprobe.exe" }.Where(name => !File.Exists(Path.Combine(folder, name))).ToArray();
+        return missing.Length == 0 ? null : $"{string.Join(" and ", missing)} not found in that folder.";
     }
 
     private static void SelectTag(ComboBox comboBox, string value)

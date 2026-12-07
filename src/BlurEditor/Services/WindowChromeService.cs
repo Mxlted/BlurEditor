@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace BlurEditor.Services;
 
@@ -19,15 +20,21 @@ public static class WindowChromeService
         if (handle == IntPtr.Zero) return;
         var darkValue = dark ? 1 : 0;
         var rounded = 2;
-        var captionColor = dark ? 0x17110E : 0xF9F6F4;
-        var borderColor = dark ? 0x4B3A30 : 0xE1D5CD;
-        var textColor = dark ? 0xFAF6F3 : 0x332017;
+        var captionColor = ColorRef(window, "SurfaceBrush");
+        var borderColor = ColorRef(window, "BorderBrush");
+        var textColor = ColorRef(window, "TextBrush");
         _ = DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkMode, ref darkValue, sizeof(int));
         _ = DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkModeLegacy, ref darkValue, sizeof(int));
         _ = DwmSetWindowAttribute(handle, DwmwaWindowCornerPreference, ref rounded, sizeof(int));
         _ = DwmSetWindowAttribute(handle, DwmwaBorderColor, ref borderColor, sizeof(int));
         _ = DwmSetWindowAttribute(handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
         _ = DwmSetWindowAttribute(handle, DwmwaTextColor, ref textColor, sizeof(int));
+    }
+
+    private static int ColorRef(Window window, string key)
+    {
+        var color = ((SolidColorBrush)window.FindResource(key)).Color;
+        return color.R | color.G << 8 | color.B << 16;
     }
 
     [DllImport("dwmapi.dll")]

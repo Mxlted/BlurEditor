@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Media;
 using BlurEditor.Models;
 using Microsoft.Win32;
 
@@ -7,6 +6,9 @@ namespace BlurEditor.Services;
 
 public static class ThemeService
 {
+    private static AppTheme _preference = AppTheme.System;
+    private static bool _listening;
+
     public static bool IsDark(AppTheme preference)
     {
         if (preference == AppTheme.Dark) return true;
@@ -14,30 +16,51 @@ public static class ThemeService
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-            return !Equals(key?.GetValue("AppsUseLightTheme"), 1);
+            // A missing value is Windows' default, which is light; only an unreadable registry falls back to dark.
+            return key?.GetValue("AppsUseLightTheme") is int light && light == 0;
         }
         catch { return true; }
     }
 
+    /// <summary>Raised on the UI thread after <see cref="Apply"/> swapped the palette (windows re-apply their title-bar chrome).</summary>
+    public static event Action? Changed;
+
+    /// <summary>Whether the palette currently applied is the dark one.</summary>
+    public static bool CurrentIsDark { get; private set; } = true;
+
     public static void Apply(AppTheme preference)
     {
         if (Application.Current is null) return;
+        _preference = preference;
+        if (preference == AppTheme.System) FollowSystemTheme();
         var dark = IsDark(preference);
-        Set("AppBackgroundBrush", dark ? "#121212" : "#F4F6F9");
-        Set("SurfaceBrush", dark ? "#1A1A1A" : "#FFFFFF");
-        Set("SurfaceRaisedBrush", dark ? "#232323" : "#F0F3F8");
-        Set("SurfaceHoverBrush", dark ? "#2C2C2C" : "#E2E8F2");
-        Set("ControlPressedBrush", dark ? "#383838" : "#D7DFEC");
-        Set("BorderBrush", dark ? "#353535" : "#CDD5E1");
-        Set("TextBrush", dark ? "#F2F2F2" : "#172033");
-        Set("MutedTextBrush", dark ? "#A0A0A0" : "#617087");
-        Set("DisabledTextBrush", dark ? "#6B6B6B" : "#99A3B0");
-        Set("AccentPressedBrush", dark ? "#5878E8" : "#4E6EDB");
-        Set("AccentSoftBrush", dark ? "#335C7FD0" : "#2A5574D8");
-        Set("SliderTrackBrush", dark ? "#3A3A3A" : "#C7D0DE");
-        Set("ScrollThumbBrush", dark ? "#707070" : "#95A2B5");
+        if (CurrentIsDark != dark)
+        {
+            var palette = dark ? "Dark" : "Light";
+            Application.Current.Resources.MergedDictionaries[0] = new ResourceDictionary
+            {
+                Source = new Uri($"/BlurEditor;component/Themes/{palette}.xaml", UriKind.Relative)
+            };
+            CurrentIsDark = dark;
+        }
+        Changed?.Invoke();
     }
 
-    private static void Set(string key, string color) =>
-        Application.Current.Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+    /// <summary>
+    /// Subscribes once to the OS light/dark switch and re-applies while the preference is <see cref="AppTheme.System"/>;
+    /// an explicit Dark/Light preference ignores the notification.
+    /// </summary>
+    private static void FollowSystemTheme()
+    {
+        if (_listening) return;
+        _listening = true;
+        SystemEvents.UserPreferenceChanged += (_, e) =>
+        {
+            if (e.Category is not (UserPreferenceCategory.General or UserPreferenceCategory.Color)) return;
+            Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                if (_preference == AppTheme.System && IsDark(AppTheme.System) != CurrentIsDark) Apply(AppTheme.System);
+            });
+        };
+    }
 }

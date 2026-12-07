@@ -13,10 +13,13 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
     private BlurRegion? _selectedRegion;
     private VideoMetadata? _video;
     private TimeSpan _currentTime;
+    private bool _bulkReplacing;
 
     public EditorSessionViewModel() => Regions.CollectionChanged += RegionsChanged;
 
     public ObservableCollection<BlurRegion> Regions { get; } = new();
+    /// <summary>Whole-video trim/cut state. One instance for the session's lifetime; undo restores it in place.</summary>
+    public ClipEdit Clip { get; } = new();
     public VideoMetadata? Video { get => _video; private set => SetField(ref _video, value); }
     public BlurRegion? SelectedRegion
     {
@@ -37,6 +40,7 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
         SelectedRegion = null;
         CurrentTime = TimeSpan.Zero;
         Video = video;
+        Clip.Reset(video.Duration);
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasVideo)));
     }
 
@@ -46,6 +50,7 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
         SelectedRegion = null;
         Video = null;
         CurrentTime = TimeSpan.Zero;
+        Clip.Reset(TimeSpan.Zero);
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasVideo)));
     }
 
@@ -84,17 +89,29 @@ public sealed class EditorSessionViewModel : INotifyPropertyChanged
         }
     }
 
-    public EditorSnapshot Capture() => EditorSnapshot.Capture(Regions, SelectedRegion?.Id);
+    public EditorSnapshot Capture() => EditorSnapshot.Capture(Regions, SelectedRegion?.Id, Clip);
 
+    /// <summary>Restores a snapshot: regions are replaced by fresh clones (one resubscription pass), the <see cref="Clip"/> instance is updated in place.</summary>
     public void Apply(EditorSnapshot snapshot)
     {
-        Regions.Clear();
-        foreach (var region in snapshot.Regions) Regions.Add(region.Clone());
+        _bulkReplacing = true;
+        try
+        {
+            Regions.Clear();
+            foreach (var region in snapshot.Regions) Regions.Add(region.Clone());
+        }
+        finally
+        {
+            _bulkReplacing = false;
+        }
+        RegionsChanged(Regions, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
         SelectedRegion = snapshot.SelectedId is null ? null : Regions.FirstOrDefault(region => region.Id == snapshot.SelectedId);
+        Clip.CopyFrom(snapshot.Clip);
     }
 
     private void RegionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (_bulkReplacing) return;
         // Reset (Clear, raised by Load/Clear/Apply) carries no OldItems, so resync against the live
         // collection instead of trusting the delta — otherwise removed regions keep their handler attached.
         foreach (var region in _subscribedRegions) region.PropertyChanged -= RegionChanged;

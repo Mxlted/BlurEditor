@@ -52,8 +52,10 @@ public static class VideoCoordinateMapper
         rect.Width * viewport.Width,
         rect.Height * viewport.Height);
 
+    /// <summary>Maps a normalized rect onto an even-aligned pixel rect; an empty frame yields <c>default</c> instead of throwing.</summary>
     public static PixelRect NormalizedToPixels(NormalizedRect value, int frameWidth, int frameHeight)
     {
+        if (frameWidth <= 0 || frameHeight <= 0) return default;
         var rect = value.Clamp();
         var left = Math.Clamp((int)Math.Floor(rect.X * frameWidth), 0, Math.Max(0, frameWidth - 1));
         var top = Math.Clamp((int)Math.Floor(rect.Y * frameHeight), 0, Math.Max(0, frameHeight - 1));
