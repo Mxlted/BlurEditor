@@ -11,7 +11,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Authors>BlurEditor contributors</Authors>
     <RepositoryUrl>https://github.com/Mxlted/BlurEditor</RepositoryUrl>
     <Description>A fast, local Windows utility for blurring private regions in videos.</Description>
