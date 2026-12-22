@@ -11,13 +11,15 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>BlurEditor contributors</Authors>
     <RepositoryUrl>https://github.com/Mxlted/BlurEditor</RepositoryUrl>
     <Description>A fast, local Windows utility for blurring private regions in videos.</Description>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DebugType>embedded</DebugType>
+    <!-- Keeps the folders of the PC that built it out of the released EXE. Needs the Git checkout; a source ZIP builds without it. -->
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release' And Exists('$(MSBuildProjectDirectory)\..\..\.git')">true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
   <ItemGroup>
