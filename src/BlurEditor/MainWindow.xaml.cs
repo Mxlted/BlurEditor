@@ -50,8 +50,8 @@ public partial class MainWindow : Window
     private bool _proxyInProgress;
     private bool _openingVideo;
     private bool _closing;
-    // True after Tab navigation until the next mouse press: a button reached by keyboard keeps Space (Windows convention),
-    // a button that was just clicked does not (Space must still play/pause).
+    // True after Tab navigation until the next mouse press: a control reached by keyboard keeps the keys it uses itself
+    // (Windows convention), one that was just clicked does not (Space must still play/pause).
     private bool _keyboardNavigating;
     private string? _completedOutput;
 
@@ -497,8 +497,9 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Tab) _keyboardNavigating = true;
         var focused = Keyboard.FocusedElement;
-        if (focused is TextBox or ComboBox or PasswordBox or ComboBoxItem) return;
+        if (focused is TextBox or PasswordBox) return;
         if (IsInsideOpenDropDown(focused as DependencyObject)) return;
         var modifiers = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -506,11 +507,12 @@ public partial class MainWindow : Window
         // Alt combinations belong to Windows (Alt+Space opens the system menu, Alt+F4 closes) — never to editing.
         if (modifiers.HasFlag(ModifierKeys.Alt)) return;
         var plain = modifiers == ModifierKeys.None;
-        // A focused button activates with Space; a check box or segmented radio also owns the arrows (group navigation);
-        // a focused slider (inspector strength) keeps the arrows and Home/End for its own value.
-        if (key == Key.Tab) _keyboardNavigating = true;
-        if (plain && key == Key.Space && focused is ButtonBase && (focused is ToggleButton || _keyboardNavigating)) return;
-        if (plain && focused is ToggleButton && key is Key.Left or Key.Right or Key.Up or Key.Down) return;
+        // A control reached with Tab keeps the keys it uses itself: a drop-down all of them, a button Space, a check box or
+        // segmented radio also the arrows (group navigation). After a mouse click they stay with the video: whoever clicks
+        // Pixelate or Preview wants to press Space next. A slider always keeps the arrows and Home/End for its own value.
+        if (_keyboardNavigating && focused is ComboBox) return;
+        if (plain && _keyboardNavigating && focused is ButtonBase && key == Key.Space) return;
+        if (plain && _keyboardNavigating && focused is ToggleButton && key is Key.Left or Key.Right or Key.Up or Key.Down) return;
         if (plain && focused is Slider && key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End) return;
 
         // One action per press for keys that toggle, create or delete: holding Delete would otherwise remove mask after mask.
