@@ -20,7 +20,8 @@ public sealed class PreviewProxyService : IDisposable
 
     public string FfmpegPath => _installation.FfmpegPath;
 
-    public async Task<string> CreateAsync(VideoMetadata video, CancellationToken cancellationToken)
+    /// <param name="progress">Receives the finished fraction (0..1) while converting; nothing when a copy already exists.</param>
+    public async Task<string> CreateAsync(VideoMetadata video, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var source = new FileInfo(video.Path);
@@ -34,15 +35,20 @@ public sealed class PreviewProxyService : IDisposable
         var partial = output + ".part";
         try
         {
-            var result = await FfmpegProcess.RunAsync(_installation.FfmpegPath, new[]
-            {
+            string[] arguments =
+            [
                 "-hide_banner", "-nostdin", "-n", "-i", source.FullName,
                 "-map", video.VideoStreamSpecifier, "-map", "0:a:0?",
                 // Square pixels first (anamorphic sources), fit inside 1280², then 8-bit 4:2:0 — what Media Foundation decodes reliably.
-                "-vf", "scale=iw*sar:ih,setsar=1,scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
-                "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "22",
-                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-f", "mp4", partial
-            }, cancellationToken);
+                // The player ignores a delayed picture and B-frame offsets (see Mp4EditList), so the copy must need neither:
+                // picture and sound are there from the start, there are no B-frames, and every frame keeps its exact time.
+                "-vf", "scale=iw*sar:ih,setsar=1,scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p,setpts='if(N,PTS,0)'",
+                "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "22", "-bf", "0", "-g", "60", "-enc_time_base:v", "1:120000",
+                ..video.HasAudio ? ["-af", "aresample=async=1:first_pts=0", ..FfmpegProcess.EncodeAac(video)] : Array.Empty<string>(),
+                "-movflags", "+faststart", ..FfmpegProcess.ReportProgress, "-f", "mp4", partial
+            ];
+            var result = await FfmpegProcess.RunAsync(_installation.FfmpegPath, arguments, cancellationToken,
+                written => progress?.Report(Math.Clamp(written / video.Duration, 0, 1)));
             cancellationToken.ThrowIfCancellationRequested();
             if (result.ExitCode != 0 || !File.Exists(partial) || new FileInfo(partial).Length == 0)
                 throw new InvalidOperationException($"A compatible preview could not be created. {result.StdErr.Trim()}");

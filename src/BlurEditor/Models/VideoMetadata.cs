@@ -11,9 +11,15 @@ public sealed partial record VideoMetadata
     public int VideoStreamIndex { get; init; }
     public string VideoStreamSpecifier => $"0:{VideoStreamIndex}";
     public bool HasMultipleVideoStreams { get; init; }
+    /// <summary>Track number inside an MP4/MOV file; 0 for other containers.</summary>
+    public uint Mp4TrackId { get; init; }
     public string VideoCodec { get; init; } = "unknown";
     /// <summary>Codec name of the first audio stream; <c>null</c> when there is none or ffprobe could not name it.</summary>
     public string? AudioCodec { get; init; }
+    /// <summary>Channel count of the first audio stream; 0 when unknown.</summary>
+    public int AudioChannels { get; init; }
+    /// <summary>Sample rate of the first audio stream in Hz; 0 when unknown.</summary>
+    public int AudioSampleRate { get; init; }
     public string PixelFormat { get; init; } = "unknown";
     public string? ColorRange { get; init; }
     public string? ColorSpace { get; init; }
@@ -24,6 +30,22 @@ public sealed partial record VideoMetadata
     public double FrameRate { get; init; }
     public TimeSpan Duration { get; init; }
     public bool IsVariableFrameRate { get; init; }
+    /// <summary>Container timestamp that counts as zero. FFmpeg subtracts it everywhere; raw packet times still include it.</summary>
+    public TimeSpan StartTime { get; init; }
+    /// <summary>When the first picture appears; above zero in recordings whose sound starts earlier.</summary>
+    public TimeSpan VideoDelay { get; init; }
+    /// <summary>What to add to a source time so that Windows' player shows the frame FFmpeg has there (see <see cref="Services.Mp4EditList"/>).</summary>
+    public TimeSpan PlayerOffset { get; init; }
+    /// <summary>FFmpeg's name(s) for the container, e.g. <c>mov,mp4,m4a,3gp,3g2,mj2</c>.</summary>
+    public string Container { get; init; } = string.Empty;
+    /// <summary>MP4/MOV and Matroska/WebM list their keyframes, so FFmpeg can jump into the middle without losing frames.</summary>
+    public bool HasSeekIndex => Container.Contains("mp4", StringComparison.Ordinal) || Container.Contains("matroska", StringComparison.Ordinal);
+    /// <summary>MPEG transport and program streams have no index at all: Windows' player lands up to seconds away from the requested time.</summary>
+    public bool SeeksExactly => Container is not ("mpegts" or "mpeg");
+    /// <summary>The file plays in Windows, but not on the timeline the export uses.</summary>
+    public bool HasMisleadingPlayback { get; init; }
+    /// <summary>The source cannot be previewed faithfully as it is; play a converted copy instead.</summary>
+    public bool NeedsPreviewProxy => HasMultipleVideoStreams || !SeeksExactly || HasMisleadingPlayback;
     /// <summary>True when the source has an audio stream (even one whose codec is unknown); defaults to "a codec was named".</summary>
     public bool HasAudio { get => _hasAudio ?? !string.IsNullOrWhiteSpace(AudioCodec); init => _hasAudio = value; }
     public string AudioLabel => HasAudio ? (string.IsNullOrWhiteSpace(AudioCodec) ? "AUDIO" : AudioCodec.ToUpperInvariant()) : "NO AUDIO";

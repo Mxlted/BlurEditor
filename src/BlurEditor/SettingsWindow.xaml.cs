@@ -23,14 +23,8 @@ public partial class SettingsWindow : Window
         OmitMetadataCheck.IsChecked = settings.OmitSourceMetadata;
         FfmpegPathText.Text = settings.FfmpegOverride ?? string.Empty;
         ShowCommandCheck.IsChecked = settings.ShowFfmpegCommand;
-        // Chrome follows the palette that is live right now (a system-theme switch can land while the dialog is open).
-        SourceInitialized += (_, _) => ApplyWindowChrome();
-        ContentRendered += (_, _) => ApplyWindowChrome();   // caption colours only stick once the window is composed
-        ThemeService.Changed += ApplyWindowChrome;
-        Closed += (_, _) => ThemeService.Changed -= ApplyWindowChrome;
+        WindowChromeService.Attach(this);
     }
-
-    private void ApplyWindowChrome() => WindowChromeService.Apply(this, ThemeService.CurrentIsDark);
 
     internal void FocusMediaTools()
     {

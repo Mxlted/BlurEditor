@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using BlurEditor.Editing;
 
 namespace BlurEditor.Models;
 
@@ -61,6 +62,27 @@ public sealed class BlurRegion : INotifyPropertyChanged
         if (end < start) (start, end) = (end, start);
         if (start > End) { End = end; Start = start; }
         else { Start = start; End = end; }
+    }
+
+    /// <summary>Whether the mask's time range includes <paramref name="time"/>, enabled or not.</summary>
+    public bool IsInRange(TimeSpan time) => TimingMode == MaskTimingMode.EntireVideo || time >= Start && time <= End;
+
+    /// <summary>Starts the mask at <paramref name="time"/>. One that has already ended by then lasts until the end of the video instead.</summary>
+    public void StartAt(TimeSpan time, TimeSpan duration)
+    {
+        var start = time.Clamp(TimeSpan.Zero, TimeSpanExtensions.Max(TimeSpan.Zero, duration - MinimumRangeLength));
+        var end = TimingMode == MaskTimingMode.CustomRange && End > time ? TimeSpanExtensions.Max(End, start + MinimumRangeLength) : duration;
+        SetRange(start, TimeSpanExtensions.Min(end, duration));
+        TimingMode = MaskTimingMode.CustomRange;
+    }
+
+    /// <summary>Ends the mask at <paramref name="time"/>. One that only starts after that covers everything up to there instead.</summary>
+    public void EndAt(TimeSpan time, TimeSpan duration)
+    {
+        var end = time.Clamp(TimeSpanExtensions.Min(MinimumRangeLength, duration), duration);
+        var start = TimingMode == MaskTimingMode.CustomRange && Start < time ? TimeSpanExtensions.Min(Start, end - MinimumRangeLength) : TimeSpan.Zero;
+        SetRange(TimeSpanExtensions.Max(TimeSpan.Zero, start), end);
+        TimingMode = MaskTimingMode.CustomRange;
     }
 
     public BlurRegion Clone() => new()

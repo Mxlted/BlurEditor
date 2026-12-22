@@ -80,7 +80,24 @@ var tests = new (string Name, Action Run)[]
     ("hvc1 tag and unknown audio codec re-encode", HvcTagAndUnknownAudio),
     ("command display quotes shell-sensitive arguments", CommandQuoting),
     ("preview activity tracks simultaneous changes beyond 64 masks", PreviewActivityBeyond64),
-    ("preview activity handles timing, replacement and disabling", PreviewActivityChanges)
+    ("preview activity handles timing, replacement and disabling", PreviewActivityChanges),
+    ("a mask covers the frame already on screen where it starts", MaskCoversFrameOnScreen),
+    ("cuts move to whole frames and never show a frame that was cut away", CutsAlignToFrames),
+    ("cuts leave a long still frame on both sides", CutsInsideStillFrame),
+    ("unmeasured edit points err towards hiding", UnmeasuredEditPoints),
+    ("frame lookup handles reordered, hidden and undated packets", FrameLookup),
+    ("probing puts late pictures and stream starts on FFmpeg's timeline", ProbeTimeline),
+    ("formats that Windows plays on another timeline get a converted preview", ProbeMisleadingPlayback),
+    ("MP4 edit lists give the player offset", EditListOffsets),
+    ("a truncated MP4 edit list is reported, not misread", EditListDamaged),
+    ("exports skip a long unused lead", ExportSkipsLead),
+    ("silent exports of transport streams count from the picture", TransportStreamOrigin),
+    ("audio bitrate follows channels and sample rate", AudioBitrate),
+    ("cuts drop chapters and use a fine time base", CutChaptersAndTimeBase),
+    ("encoder size limits are explained", FriendlySizeErrors),
+    ("setting a start after the end opens a new range, and vice versa", RangeKeys),
+    ("only masks in range or picked can be grabbed", StageGrabbing),
+    ("export time left", ExportTimeLeft)
 };
 
 var failures = new List<string>();
@@ -203,7 +220,7 @@ static void TimedMultipleFilters()
     var second = Region(new NormalizedRect(.5, .5, .25, .25));
     second.Strength = BlurStrength.Medium;
     var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { first, second });
-    Contains("enable='between(t,3.2,11.85)'", graph);
+    Contains("enable='between(t,3.1506,11.852)'", graph);
     Contains("[v1]split=2", graph);
     Contains("gblur=sigma=16:steps=2", graph);
 }
@@ -382,7 +399,7 @@ static void ColorAwareSolidFilter()
         var graph = new FfmpegFilterGraphBuilder().Build(video, new[] { region }, kept);
         Contains("trim=end_frame=1,crop=1:1:0:0:exact=1,format=rgba,lutrgb=r=49:g=156:b=106:a=255", graph);
         Contains("scale=576:432:flags=neighbor", graph);
-        Contains($"overlay=192:216:format={format}:enable='between(t,2,4)'[vmask];[vmask]trim=1:5", graph);
+        Contains($"overlay=192:216:format={format}:enable='between(t,1.9506,4.002)'[vmask];[vmask]trim=end=", graph);
     }
 }
 
@@ -500,7 +517,7 @@ static void SolidTiming()
     var ranges = new[] { new TimeRange(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)) };
     var builder = new FfmpegFilterGraphBuilder();
     var graph = builder.Build(Metadata(), new[] { region }, ranges);
-    Contains("t=fill:enable='between(t,1,3)'[vmask]", graph);
+    Contains("t=fill:enable='between(t,0.9506,3.002)'[vmask]", graph);
     True(graph.IndexOf("enable", StringComparison.Ordinal) < graph.IndexOf("trim=", StringComparison.Ordinal));
     region.Enabled = false;
     False(builder.Build(Metadata(), new[] { region }, ranges).Contains("drawbox", StringComparison.Ordinal));
@@ -748,14 +765,14 @@ static void SnapshotTracksClip()
 static void CutFilterGraph()
 {
     var kept = new[] { new TimeRange(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)), new TimeRange(TimeSpan.FromSeconds(9.5), TimeSpan.FromSeconds(18)) };
-    var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { Region(new NormalizedRect(.1, .2, .3, .4)) }, kept);
+    var timing = Measured((2, 2), (5, 5), (9.5, 9.5), (18, 18));
+    var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { Region(new NormalizedRect(.1, .2, .3, .4)) }, kept, timing);
     Contains("overlay=192:216:format=auto[vmask]", graph);
-    Contains("[vmask]split=2[seg0][seg1]", graph);
-    Contains("[seg0]trim=2:5,setpts=PTS-STARTPTS[keep0]", graph);
-    Contains("[seg1]trim=9.5:18,setpts=PTS-STARTPTS[keep1]", graph);
-    Contains("[keep0][keep1]concat=n=2:v=1:a=0[vout]", graph);
-    var audio = new FfmpegFilterGraphBuilder().BuildAudio(kept);
-    Contains("[0:a:0]asplit=2[aseg0][aseg1]", audio);
+    // One pass: which frames stay, and each one's source time minus everything removed before it.
+    Contains("[vmask]trim=end=18.999,select='gte(t,1.999)*lt(t,4.999)+gte(t,9.499)*lt(t,17.999)'," +
+        "setpts='if(N,round((T-clip(T-0,0,2)-clip(T-5,0,4.5))/TB),0)'[vout]", graph);
+    var audio = new FfmpegFilterGraphBuilder().BuildAudio(Metadata(), kept, timing);
+    Contains("[0:a:0]aresample=async=1:first_pts=0,asplit=2[aseg0][aseg1]", audio);
     Contains("[aseg1]atrim=9.5:18,asetpts=PTS-STARTPTS[akeep1]", audio);
     Contains("[akeep0][akeep1]concat=n=2:v=0:a=1[aout]", audio);
     // No masks at all still produces a valid chain.
@@ -768,9 +785,13 @@ static void SingleTrimFilterGraph()
 {
     var kept = new[] { new TimeRange(TimeSpan.FromSeconds(1.25), TimeSpan.FromSeconds(12)) };
     var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { Region(new NormalizedRect(.1, .2, .3, .4)) }, kept);
-    Contains("[vmask]trim=1.25:12,setpts=PTS-STARTPTS[vout]", graph);
-    False(graph.Contains("split=1"));
-    False(graph.Contains("concat"));
+    Contains("setpts='if(N,round((T-clip(T-0,0,1.25))/TB),0)'[vout]", graph);
+    // 1.25 s is halfway through the frame that starts at 1.2333, so picture and sound both start there.
+    var timing = Measured((1.25, 37d / 30), (12, 12));
+    graph = new FfmpegFilterGraphBuilder().Build(Metadata(), [], kept, timing);
+    Contains("select='gte(t,1.232333)*lt(t,11.999)',setpts='if(N,round((T-clip(T-0,0,1.233333))/TB),0)'[vout]", graph);
+    Equal("[0:a:0]aresample=async=1:first_pts=0,atrim=1.233333:12,asetpts=PTS-STARTPTS[aout]",
+        new FfmpegFilterGraphBuilder().BuildAudio(Metadata(), kept, timing));
 }
 
 static void PassThroughFilterGraph()
@@ -797,7 +818,7 @@ static void CutExportArguments()
     Equal("aac", arguments[arguments.IndexOf("-c:a") + 1]);
     False(arguments.Contains("0:a:0?"));
     Contains("[aout]", arguments[arguments.IndexOf("-filter_complex") + 1]);
-    Contains("concat=n=2:v=1:a=0[vout]", arguments[arguments.IndexOf("-filter_complex") + 1]);
+    Contains("select='gte(t,", arguments[arguments.IndexOf("-filter_complex") + 1]);
 }
 
 static void CutExportNoAudio()
@@ -1112,7 +1133,7 @@ static void OverlayKeepsPixelFormat()
     timed.Start = TimeSpan.FromSeconds(1);
     timed.End = TimeSpan.FromSeconds(2);
     graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { timed });
-    Contains("overlay=192:216:format=auto:enable='between(t,1,2)'[vout]", graph);
+    Contains("overlay=192:216:format=auto:enable='between(t,0.9506,2.002)'[vout]", graph);
 }
 
 static void TimedMaskRunsBeforeTrim()
@@ -1123,10 +1144,13 @@ static void TimedMaskRunsBeforeTrim()
     region.End = TimeSpan.FromSeconds(12);
     var kept = new[] { new TimeRange(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)), new TimeRange(TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(18)) };
     var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { region }, kept);
-    var enableAt = graph.IndexOf("enable='between(t,3,12)'", StringComparison.Ordinal);
+    var enableAt = graph.IndexOf("enable='between(t,2.9506,12.002)'", StringComparison.Ordinal);
     var trimAt = graph.IndexOf("trim=", StringComparison.Ordinal);
-    True(enableAt >= 0 && trimAt > enableAt);   // the mask keeps source time; the trim re-stamps afterwards
-    Contains("format=auto:enable='between(t,3,12)'[vmask]", graph);
+    True(enableAt >= 0 && trimAt > enableAt);   // the mask keeps source time; the cut re-stamps afterwards
+    Contains("format=auto:enable='between(t,2.9506,12.002)'[vmask]", graph);
+    // Up to the last frame, however long the container says the video is.
+    region.End = TimeSpan.FromSeconds(20);
+    Contains("format=auto:enable='gte(t,2.9506)'[vout]", new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { region }));
 }
 
 static void DisabledMasksWithCut()
@@ -1136,7 +1160,7 @@ static void DisabledMasksWithCut()
     var kept = new[] { new TimeRange(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(18)) };
     var graph = new FfmpegFilterGraphBuilder().Build(Metadata(), new[] { region }, kept);
     Contains("[0:0]null[vmask]", graph);
-    Contains("[vmask]trim=2:18,setpts=PTS-STARTPTS[vout]", graph);
+    Contains("[vmask]trim=end=", graph);
     False(graph.Contains("overlay", StringComparison.Ordinal));
 }
 
@@ -1266,6 +1290,327 @@ static void FrameStepDuration()
     Near(1d / 30, unknown.FrameDuration.TotalSeconds);
     Near(2, (unknown with { FrameRate = .5 }).FrameDuration.TotalSeconds);
 }
+
+static void MaskCoversFrameOnScreen()
+{
+    // 29.97 fps: 2.000 s shows frame 59, which started at 1.9686 and stays until 2.0020.
+    var frame = 59 * 1001d / 30000;
+    var timing = Measured((2, frame));
+    var start = timing.MaskStart(TimeSpan.FromSeconds(2)).TotalSeconds;
+    True(start < frame && start > frame - 1001d / 30000);
+    // A frame starting a moment later is already in the preview; the mask covers both.
+    timing = new FrameTiming(TimeSpan.FromSeconds(1d / 30), new Dictionary<TimeSpan, FrameOnScreen>
+        { [TimeSpan.FromSeconds(2)] = new(TimeSpan.FromSeconds(1.968), TimeSpan.FromSeconds(2.001)) });
+    True(timing.MaskStart(TimeSpan.FromSeconds(2)) < TimeSpan.FromSeconds(1.968));
+    Equal(TimeSpan.Zero, timing.MaskStart(TimeSpan.Zero));
+}
+
+static void CutsAlignToFrames()
+{
+    // 30 fps. Both cuts fall inside a frame: the frame on screen at a cut belongs to what follows it.
+    var timing = Measured((2.01, 2), (5.02, 5));
+    var piece = timing.Align([new TimeRange(TimeSpan.FromSeconds(2.01), TimeSpan.FromSeconds(5.02))], TimeSpan.FromSeconds(20))[0];
+    Near(2, piece.Start.TotalSeconds);
+    Near(5, piece.End.TotalSeconds);
+    True(piece.FirstFrame < TimeSpan.FromSeconds(2) && piece.FirstFrame > TimeSpan.FromSeconds(1.99));
+    True(piece.EndFrame < TimeSpan.FromSeconds(5) && piece.EndFrame > TimeSpan.FromSeconds(4.99));
+    // The ends of the video need no frame: everything up to the edge stays.
+    piece = timing.Align([new TimeRange(TimeSpan.Zero, TimeSpan.FromSeconds(20))], TimeSpan.FromSeconds(20))[0];
+    Equal(TimeSpan.Zero, piece.FirstFrame);
+    True(piece.EndFrame is null);
+    // A slow video's frame starts too far back to move the sound with it, but is still the first picture.
+    piece = Measured((3, 2.9)).Align([new TimeRange(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(20))], TimeSpan.FromSeconds(20))[0];
+    Near(3, piece.Start.TotalSeconds);
+    True(piece.FirstFrame < TimeSpan.FromSeconds(2.9));
+}
+
+static void CutsInsideStillFrame()
+{
+    // The picture has been still since 4 s. Cutting 5–6 s away must not remove it from the part before the cut.
+    var pieces = Measured((5, 4), (6, 4)).Align(
+        [new TimeRange(TimeSpan.Zero, TimeSpan.FromSeconds(5)), new TimeRange(TimeSpan.FromSeconds(6), TimeSpan.FromSeconds(20))], TimeSpan.FromSeconds(20));
+    True(pieces[0].EndFrame > TimeSpan.FromSeconds(4.9));
+    True(pieces[1].FirstFrame < TimeSpan.FromSeconds(4));
+    Near(5, pieces[0].End.TotalSeconds);
+    Near(6, pieces[1].Start.TotalSeconds);
+    // Both edges inside one short frame still leave that frame.
+    var only = Measured((5.02, 5), (5.12, 5)).Align([new TimeRange(TimeSpan.FromSeconds(5.02), TimeSpan.FromSeconds(5.12))], TimeSpan.FromSeconds(20))[0];
+    True(only.FirstFrame < TimeSpan.FromSeconds(5) && only.EndFrame > TimeSpan.FromSeconds(5));
+    True(only.End > only.Start);
+}
+
+static void UnmeasuredEditPoints()
+{
+    var timing = new FrameTiming(TimeSpan.FromSeconds(1d / 60));
+    var time = TimeSpan.FromSeconds(3);
+    True(timing.MaskStart(time) < time - TimeSpan.FromSeconds(1d / 60));
+    var pieces = timing.Align([new TimeRange(TimeSpan.Zero, time), new TimeRange(TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(20))], TimeSpan.FromSeconds(20));
+    True(pieces[0].EndFrame < time - TimeSpan.FromSeconds(1d / 60));   // whichever frame is on screen at the cut is dropped
+    True(pieces[1].FirstFrame > TimeSpan.FromSeconds(3.99));           // and none from before the next piece appears
+}
+
+static void FrameLookup()
+{
+    // Decode order I P B B; times still include a container start of 1 s.
+    const string packets = "1.000000,0.933333,K__\n1.100000,0.966667,___\n1.033333,1.000000,___\n1.066667,1.033333,___\n1.133333,1.133333,___\n";
+    var (frame, settled) = FfprobeService.ParseFrame(packets, TimeSpan.FromSeconds(.05), TimeSpan.FromSeconds(1));
+    True(settled);
+    Near(.033333, frame!.Value.Earliest.TotalSeconds);
+    Equal(frame.Value.Earliest, frame.Value.Latest);
+    // Rounded frame times count as reached; a frame due within the preview's seek lead is the later candidate.
+    (frame, _) = FfprobeService.ParseFrame(packets, TimeSpan.FromSeconds(.033), TimeSpan.FromSeconds(1));
+    Near(.033333, frame!.Value.Earliest.TotalSeconds);
+    (frame, _) = FfprobeService.ParseFrame(packets, TimeSpan.FromSeconds(.032), TimeSpan.FromSeconds(1));
+    Near(0, frame!.Value.Earliest.TotalSeconds);
+    Near(.033333, frame.Value.Latest.TotalSeconds);
+    // Decoding has not moved past the time yet: a B-frame may still follow.
+    (frame, settled) = FfprobeService.ParseFrame("0.000000,0.000000,K__\n0.100000,0.033333,___\n", TimeSpan.FromSeconds(.09), TimeSpan.Zero);
+    True(frame is not null);
+    False(settled);
+    (frame, settled) = FfprobeService.ParseFrame("5.000000,5.000000,K__\n", TimeSpan.FromSeconds(4), TimeSpan.Zero);
+    True(frame is null && !settled);
+    // Hidden by an edit list, and no display time at all (AVI).
+    (frame, _) = FfprobeService.ParseFrame("0.000000,0.000000,K__\n0.033333,0.033333,_D_\n0.066667,0.066667,___\n", TimeSpan.FromSeconds(.04), TimeSpan.Zero);
+    Near(0, frame!.Value.Earliest.TotalSeconds);
+    (frame, settled) = FfprobeService.ParseFrame("0.000000,0.000000,K__\nN/A,0.033333,___\n", TimeSpan.FromSeconds(.04), TimeSpan.Zero);
+    True(frame is null && settled);
+}
+
+static void ProbeTimeline()
+{
+    // The sound starts first; the picture's own duration does not include the wait.
+    var late = FfprobeService.ParseMetadata("clip.mp4", ProbeOutput("mov,mp4,m4a,3gp,3g2,mj2", videoStart: "0.500000"));
+    Near(.5, late.VideoDelay.TotalSeconds);
+    Near(8.5, late.Duration.TotalSeconds);
+    Equal(26u, late.Mp4TrackId);
+    Equal(1, late.AudioChannels);
+    Equal(16000, late.AudioSampleRate);
+    True(late.HasSeekIndex && late.SeeksExactly);
+    // A transport stream starts at any time, and only the streams in use decide where zero is.
+    var stream = FfprobeService.ParseMetadata("clip.ts", ProbeOutput("mpegts", start: "1.000000", videoStart: "1.823222", soundStart: "1.400000"));
+    Near(1.4, stream.StartTime.TotalSeconds);
+    Near(.423222, stream.VideoDelay.TotalSeconds);
+    Equal(0u, stream.Mp4TrackId);
+    False(stream.HasSeekIndex || stream.SeeksExactly);
+}
+
+static void ProbeMisleadingPlayback()
+{
+    static bool Converts(string container, int reordered = 0) =>
+        FfprobeService.ParseMetadata("clip", ProbeOutput(container, reordered: reordered)).NeedsPreviewProxy;
+    False(Converts("mov,mp4,m4a,3gp,3g2,mj2", 2));
+    False(Converts("matroska,webm", 2));
+    False(Converts("avi"));
+    True(Converts("avi", 1));
+    True(Converts("asf"));
+    True(Converts("mpegts"));
+    True(Converts("mpeg"));
+}
+
+static void EditListOffsets()
+{
+    // Usual for B-frames: playback starts 1024 ticks (of 15360 a second) into the media.
+    using var usual = Mp4(EditListBox(0, (8000, 1024)));
+    var edits = Mp4EditList.Read(usual, 2)!.Value;
+    Near(1024d / 15360, edits.PlayerOffset.TotalSeconds);
+    Equal(1, edits.EditCount);
+    True(Mp4EditList.Read(usual, 1) is null);   // no edit list
+    True(Mp4EditList.Read(usual, 3) is null);   // no such track
+    // A late picture: 250 of the movie's 1000 ticks a second are empty.
+    using var late = Mp4(EditListBox(1, (250, -1), (8000, 1024)));
+    edits = Mp4EditList.Read(late, 2)!.Value;
+    Near(.25, edits.EmptyTime.TotalSeconds);
+    Near(-.25, edits.PlayerOffset.TotalSeconds);
+    using var several = Mp4(EditListBox(0, (1000, 0), (2000, 46080)));
+    Equal(2, Mp4EditList.Read(several, 2)!.Value.EditCount);
+    using var other = new MemoryStream(new byte[64]);
+    True(Mp4EditList.Read(other, 1) is null);
+}
+
+static void EditListDamaged()
+{
+    // Claims three entries, but the file ends after the first.
+    var list = EditListBox(0, (8000, 1024));
+    list[15] = 3;
+    using var file = Mp4(list, editsLast: true);
+    try { Mp4EditList.Read(file, 2); }
+    catch (IOException) { return; }   // the probe carries on without an edit list
+    throw new Exception("A truncated edit list was accepted.");
+}
+
+static void ExportSkipsLead()
+{
+    var video = Metadata() with { Duration = TimeSpan.FromMinutes(15), Container = "mov,mp4,m4a,3gp,3g2,mj2", AudioCodec = "aac" };
+    var request = new ExportRequest(@"C:\In.mp4", @"C:\Out.mp4", video, [TimedRegion(601, 603)], ExportQuality.High,
+        KeptRanges: [new TimeRange(TimeSpan.FromSeconds(600), TimeSpan.FromSeconds(605))]);
+    var timing = Measured((600, 600), (601, 601), (605, 605));
+    var arguments = Exporter().BuildArguments(request, timing).ToList();
+    Equal("589", arguments[arguments.IndexOf("-ss") + 1]);
+    True(arguments.IndexOf("-ss") < arguments.IndexOf("-i"));
+    var graph = arguments[arguments.IndexOf("-filter_complex") + 1];
+    Contains("enable='between(t,11.999,14.002)'", graph);   // every time counts from where reading starts
+    Contains("select='gte(t,10.999)*lt(t,15.999)',setpts='if(N,round((T-clip(T-0,0,11))/TB),0)'", graph);
+    Contains("atrim=11:16", graph);
+    False(Exporter().BuildArguments(request with { Metadata = video with { Container = "avi" } }, timing).Contains("-ss"));
+    False(Exporter().BuildArguments(request with { KeptRanges = null }, timing).Contains("-ss"));
+    False(Exporter().BuildArguments(request with { KeptRanges = [new TimeRange(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(605))] }).Contains("-ss"));
+}
+
+static void TransportStreamOrigin()
+{
+    var video = Metadata() with { Container = "mpegts", AudioCodec = "aac", VideoDelay = TimeSpan.FromSeconds(.4) };
+    var request = new ExportRequest(@"C:\In.ts", @"C:\Out.mp4", video, [TimedRegion(3, 5)], ExportQuality.High);
+    string Graph(ExportRequest export)
+    {
+        var arguments = Exporter().BuildArguments(export, Measured((3, 3))).ToList();
+        return arguments[arguments.IndexOf("-filter_complex") + 1];
+    }
+    Contains("between(t,2.999,5.002)", Graph(request));
+    Contains("between(t,2.599,4.602)", Graph(request with { RemoveAudio = true }));
+    Contains("between(t,2.999,5.002)", Graph(request with { RemoveAudio = true, Metadata = video with { Container = "matroska,webm" } }));
+}
+
+static void AudioBitrate()
+{
+    static string Rate(int channels, int sampleRate) => FfmpegProcess.EncodeAac(Metadata() with { AudioChannels = channels, AudioSampleRate = sampleRate })[^1];
+    Equal("192k", Rate(2, 48000));
+    Equal("96k", Rate(1, 48000));
+    Equal("40k", Rate(1, 16000));
+    Equal("512k", Rate(8, 48000));
+    Equal("192k", Rate(0, 0));   // unknown: assume stereo
+}
+
+static void CutChaptersAndTimeBase()
+{
+    var whole = new ExportRequest(@"C:\In.mp4", @"C:\Out.mp4", Metadata(), [Region(new NormalizedRect(.1, .1, .2, .2))], ExportQuality.High, OmitSourceMetadata: false);
+    var arguments = Exporter().BuildArguments(whole).ToList();
+    False(arguments.Contains("-map_chapters") || arguments.Contains("-enc_time_base:v"));
+    arguments = Exporter().BuildArguments(whole with { KeptRanges = [new TimeRange(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))] }).ToList();
+    Equal("-1", arguments[arguments.IndexOf("-map_chapters") + 1]);
+    Equal("0", arguments[arguments.IndexOf("-map_metadata") + 1]);
+    Equal("1:120000", arguments[arguments.IndexOf("-enc_time_base:v") + 1]);
+    True(Exporter().BuildArguments(whole with { Metadata = Metadata() with { IsVariableFrameRate = true } }).Contains("-enc_time_base:v"));
+}
+
+static void FriendlySizeErrors()
+{
+    Contains("smaller", VideoExporter.FriendlyExportError("[hevc_nvenc @ 0] Frame Dimension less than the minimum supported value.\nInvalid argument", 1));
+    Contains("larger", VideoExporter.FriendlyExportError("[hevc_nvenc @ 0] Width 8200 exceeds 8192\nNo capable devices found", 1));
+    Contains("driver", VideoExporter.FriendlyExportError("No capable devices found", 1));
+}
+
+static void RangeKeys()
+{
+    var duration = TimeSpan.FromSeconds(20);
+    static TimeSpan At(double seconds) => TimeSpan.FromSeconds(seconds);
+    static void Expect(double start, double end, BlurRegion region)
+    {
+        Equal(MaskTimingMode.CustomRange, region.TimingMode);
+        Near(start, region.Start.TotalSeconds);
+        Near(end, region.End.TotalSeconds);
+    }
+
+    var region = TimedRegion(1, 3);
+    region.StartAt(At(2), duration); Expect(2, 3, region);
+    region.StartAt(At(10), duration); Expect(10, 20, region);   // the old range was over: start a new one
+    region.EndAt(At(12), duration); Expect(10, 12, region);
+    region.EndAt(At(4), duration); Expect(0, 4, region);
+    region.StartAt(At(3.95), duration); Expect(3.95, 4.05, region);
+    region.StartAt(At(4.05), duration); Expect(4.05, 20, region);
+    region.StartAt(duration, duration); Expect(19.9, 20, region);
+    region.EndAt(TimeSpan.Zero, duration); Expect(0, .1, region);
+
+    // An entire-video mask covers everything, whatever range it had before.
+    region = TimedRegion(5, 8);
+    region.TimingMode = MaskTimingMode.EntireVideo;
+    region.EndAt(At(7), duration); Expect(0, 7, region);
+    region = TimedRegion(5, 8);
+    region.TimingMode = MaskTimingMode.EntireVideo;
+    region.StartAt(At(6), duration); Expect(6, 20, region);
+    // A video shorter than the minimum range.
+    region = TimedRegion(0, .05);
+    region.StartAt(At(.02), At(.05)); Expect(0, .05, region);
+    region.EndAt(At(.02), At(.05)); Expect(0, .05, region);
+}
+
+static void StageGrabbing()
+{
+    static TimeSpan At(double seconds) => TimeSpan.FromSeconds(seconds);
+    var grab = new StageGrab();
+    True(grab.CanGrab(Region(new NormalizedRect(0, 0, .5, .5)), At(15)));   // entire video
+    var mask = TimedRegion(1, 3);
+    grab.Pick(mask, At(2));
+    grab.Update(At(2.5));
+    True(grab.CanGrab(mask, At(2.5)));
+    // Moving on to draw the next mask: the previous one, still selected, stays where it is.
+    grab.Update(At(3.5));
+    False(grab.CanGrab(mask, At(3.5)));
+    grab.Update(At(2));
+    True(grab.CanGrab(mask, At(2)));
+    // Picked outside its range (clicked, or duplicated there), it can be moved until its range has been visited and left.
+    grab.Pick(mask, At(5));
+    grab.Update(At(6));
+    True(grab.CanGrab(mask, At(6)));
+    False(grab.CanGrab(mask.CloneWithNewId(), At(6)));
+    grab.Update(At(2));
+    grab.Update(At(6));
+    False(grab.CanGrab(mask, At(6)));
+    grab.Pick(null, At(6));
+    grab.Update(At(2));
+}
+
+static void ExportTimeLeft()
+{
+    Near(30, new ExportProgress(.25, TimeSpan.Zero, TimeSpan.FromSeconds(10)).Remaining!.Value.TotalSeconds);
+    True(new ExportProgress(.25, TimeSpan.Zero, TimeSpan.FromSeconds(1)).Remaining is null);
+    True(new ExportProgress(0, TimeSpan.Zero, TimeSpan.FromSeconds(10)).Remaining is null);
+    Equal("0:42", Timecode.FormatShort(TimeSpan.FromSeconds(41.2)));
+    Equal("1:00", Timecode.FormatShort(TimeSpan.FromSeconds(59.5)));
+    Equal("1:02:05", Timecode.FormatShort(new TimeSpan(1, 2, 5)));
+    Equal("0:00", Timecode.FormatShort(TimeSpan.FromSeconds(-1)));
+}
+
+static BlurRegion TimedRegion(double start, double end)
+{
+    var region = Region(new NormalizedRect(.1, .1, .2, .2));
+    region.TimingMode = MaskTimingMode.CustomRange;
+    region.SetRange(TimeSpan.FromSeconds(start), TimeSpan.FromSeconds(end));
+    return region;
+}
+
+/// <summary>Frame starts by edit point, as the export measures them.</summary>
+static FrameTiming Measured(params (double Time, double Frame)[] frames) => new(TimeSpan.FromSeconds(1d / 30),
+    frames.ToDictionary(item => TimeSpan.FromSeconds(item.Time), item => new FrameOnScreen(TimeSpan.FromSeconds(item.Frame), TimeSpan.FromSeconds(item.Frame))));
+
+static string ProbeOutput(string container, string start = "0", string videoStart = "0", string soundStart = "0", int reordered = 0) => $$"""
+    {"streams":[
+      {"index":0,"id":"0x1a","codec_type":"video","codec_name":"h264","width":640,"height":360,"has_b_frames":{{reordered}},
+       "avg_frame_rate":"30/1","r_frame_rate":"30/1","start_time":"{{videoStart}}","duration":"8.000000"},
+      {"index":1,"codec_type":"audio","codec_name":"aac","channels":1,"sample_rate":"16000","start_time":"{{soundStart}}"}],
+     "format":{"format_name":"{{container}}","start_time":"{{start}}","duration":"9.000000"} }
+    """;
+
+/// <summary>A minimal MP4 (1000 ticks a second) with two tracks; the second (ID 2, 15360 ticks a second) has the edit list.</summary>
+static MemoryStream Mp4(byte[] editList, bool editsLast = false)
+{
+    var edits = Box("edts", editList);
+    var media = Box("mdia", Box("mdhd", Header(15360)));
+    var first = Box("trak", [.. Box("tkhd", Header(1)), .. media]);
+    var second = Box("trak", [.. Box("tkhd", Header(2)), .. editsLast ? media : edits, .. editsLast ? edits : media]);
+    return new MemoryStream([.. Box("ftyp", new byte[8]), .. Box("moov", [.. Box("mvhd", Header(1000)), .. first, .. second])]);
+}
+
+static byte[] EditListBox(byte version, params (long Length, long MediaTime)[] edits)
+{
+    var size = version == 1 ? 8 : 4;
+    var entries = edits.SelectMany(edit => (byte[])[.. BigEndian(edit.Length, size), .. BigEndian(edit.MediaTime, size), 0, 1, 0, 0]);
+    return Box("elst", [version, 0, 0, 0, .. BigEndian(edits.Length, 4), .. entries]);
+}
+
+/// <summary>Version 0 of mvhd, tkhd and mdhd: flags and two dates, then the field that matters here.</summary>
+static byte[] Header(int value) => [.. new byte[12], .. BigEndian(value, 4), .. new byte[16]];
+static byte[] Box(string type, byte[] content) => [.. BigEndian(content.Length + 8, 4), .. type.Select(letter => (byte)letter), .. content];
+static byte[] BigEndian(long value, int size) => [.. Enumerable.Range(0, size).Select(index => (byte)(value >> (8 * (size - 1 - index))))];
 
 static VideoMetadata Metadata(int width = 1920, int height = 1080) => new()
 {

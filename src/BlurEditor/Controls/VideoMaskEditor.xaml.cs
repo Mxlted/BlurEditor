@@ -75,9 +75,15 @@ public partial class VideoMaskEditor : UserControl
     private bool _interactionStarted;
     private bool _isPlaying;
     private bool _mediaOpened;
+    private TimeSpan _playerOffset;
     private TimeSpan _previewTime;
     private readonly MaskPreviewActivity _activity = new();
+    private readonly StageGrab _grab = new();
+    /// <summary>A mask outside its time range that was pressed: a click picks it, a drag draws a new mask over it.</summary>
+    private BlurRegion? _pressed;
     private TimeSpan _lastPixelFrame;
+    private bool _watchingFrames;
+    private bool _handlesShown;
 
     public VideoMaskEditor()
     {
@@ -95,8 +101,8 @@ public partial class VideoMaskEditor : UserControl
         // content the preview brushes see) can change without the stage resizing, so lay out on both.
         Player.SizeChanged += (_, _) => Layout();
         IsKeyboardFocusWithinChanged += (_, _) => UpdateFocusRing();
-        Loaded += (_, _) => CompositionTarget.Rendering += RefreshPixelPreviews;
-        Unloaded += (_, _) => CompositionTarget.Rendering -= RefreshPixelPreviews;
+        Loaded += (_, _) => WatchFrames();
+        Unloaded += (_, _) => WatchFrames();
     }
 
     /// <summary>
@@ -131,10 +137,14 @@ public partial class VideoMaskEditor : UserControl
         get => Player.SpeedRatio;
         set => Player.SpeedRatio = double.IsFinite(value) ? Math.Clamp(value, 0.5, 2) : 1;
     }
+    /// <summary>
+    /// Source time of the picture on screen, on the same timeline as the masks and the export. The player's own clock can run
+    /// a few frames apart from it (see <see cref="VideoMetadata.PlayerOffset"/>), so nothing else may use Player.Position.
+    /// </summary>
     public TimeSpan Position
     {
-        get => Player.Position;
-        set { if (_mediaOpened) Player.Position = value < TimeSpan.Zero ? TimeSpan.Zero : value; }
+        get => TimeSpanExtensions.Max(TimeSpan.Zero, Player.Position - _playerOffset);
+        set { if (_mediaOpened) Player.Position = TimeSpanExtensions.Max(TimeSpan.Zero, value + _playerOffset + FrameTiming.PreviewLead); }
     }
 
     /// <summary>
@@ -148,8 +158,19 @@ public partial class VideoMaskEditor : UserControl
         {
             if (_previewTime == value) return;
             _previewTime = value;
-            if (_session is not null && _activity.Update(_session.Regions, value)) Redraw();
+            RefreshActivity();
         }
+    }
+
+    private bool CanGrabSelected => _session?.SelectedRegion is { } selected && _grab.CanGrab(selected, _previewTime);
+
+    /// <summary>After the playhead or a time range changed. Costs nothing while the same masks are showing.</summary>
+    private void RefreshActivity()
+    {
+        if (_session is null) return;
+        _grab.Update(_previewTime);
+        if (_activity.Update(_session.Regions, _previewTime)) Redraw();
+        else if (_handlesShown != CanGrabSelected) Layout();
     }
 
     public event EventHandler? MediaOpened;
@@ -178,9 +199,11 @@ public partial class VideoMaskEditor : UserControl
         Redraw();
     }
 
-    public void LoadMedia(string path)
+    /// <param name="playerOffset">What to add to a source time to find the same picture in this file.</param>
+    public void LoadMedia(string path, TimeSpan playerOffset)
     {
         CancelInteraction();
+        _playerOffset = playerOffset;
         _mediaOpened = false;
         _isPlaying = false;
         Player.Stop();
@@ -215,7 +238,7 @@ public partial class VideoMaskEditor : UserControl
         _mediaOpened = true;
         Player.Play();
         Player.Pause();
-        Player.Position = TimeSpan.Zero;
+        Position = TimeSpan.Zero;
         MediaOpened?.Invoke(this, EventArgs.Empty);
     }
 
@@ -284,6 +307,7 @@ public partial class VideoMaskEditor : UserControl
         if (e.PropertyName != nameof(EditorSessionViewModel.SelectedRegion)) return;
         // Selection moved away from the region being dragged (Tab/Escape/Undo mid-drag): the drag no longer has a target.
         if (_dragMode != DragMode.None && !ReferenceEquals(_session?.SelectedRegion, _dragRegion)) CancelInteraction();
+        _grab.Pick(_session?.SelectedRegion, _previewTime);
         Layout();
         SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -296,8 +320,7 @@ public partial class VideoMaskEditor : UserControl
                 Layout();
                 break;
             case nameof(BlurRegion.Start) or nameof(BlurRegion.End) or nameof(BlurRegion.TimingMode):
-                // Only matters if the set of masks active at the playhead changed; a timeline drag otherwise costs nothing here.
-                if (_session is not null && _activity.Update(_session.Regions, _previewTime)) Redraw();
+                RefreshActivity();
                 break;
             default:
                 // Enabled / Style / Strength / CustomStrength / SolidColor: the preview visual itself may change.
@@ -350,15 +373,16 @@ public partial class VideoMaskEditor : UserControl
         else
         {
             var hit = forceDraw ? null : HitRegion(point);
-            if (hit is not null)
+            if (hit is not null && _grab.CanGrab(hit, _previewTime))
             {
                 _session.SelectedRegion = hit;
                 BeginInteraction(DragMode.Move, hit, normalized, point);
             }
             else
             {
-                _session.SelectedRegion = null;
+                if (hit is null) _session.SelectedRegion = null;
                 BeginInteraction(DragMode.Draw, null, normalized, point);
+                _pressed = hit;
                 _draft = new NormalizedRect(normalized.X, normalized.Y, 0, 0);
             }
         }
@@ -399,6 +423,7 @@ public partial class VideoMaskEditor : UserControl
                            Math.Abs(normalized.Y - _startNormalized.Y) * viewport.Height;
             if (distance < 3) return;
             _interactionStarted = true;
+            if (_dragMode == DragMode.Draw) _session.SelectedRegion = null;
             EditStarting?.Invoke(this, EventArgs.Empty);
         }
 
@@ -441,7 +466,7 @@ public partial class VideoMaskEditor : UserControl
                 _ => Cursors.SizeWE
             };
         }
-        return HitRegion(point) is not null ? Cursors.SizeAll : Cursors.Cross;
+        return HitRegion(point) is { } region && _grab.CanGrab(region, _previewTime) ? Cursors.SizeAll : Cursors.Cross;
     }
 
     /// <summary>True while a draw/move/resize drag is in progress on the stage.</summary>
@@ -482,6 +507,7 @@ public partial class VideoMaskEditor : UserControl
         var draft = _draft;
         var started = _interactionStarted;
         var drawStartColor = _drawStartColor;
+        var pressed = _pressed;
         ResetDragState();
         if (Overlay.IsMouseCaptured) Overlay.ReleaseMouseCapture();
         Overlay.Cursor = Cursors.Arrow;
@@ -494,11 +520,17 @@ public partial class VideoMaskEditor : UserControl
             }
         }
         if (started) EditCommitted?.Invoke(this, EventArgs.Empty);
+        else if (pressed is not null && _session is not null)
+        {
+            _session.SelectedRegion = pressed;
+            _grab.Pick(pressed, _previewTime);   // it may have been selected already
+        }
         Layout();
     }
 
     private void ResetDragState()
     {
+        _pressed = null;
         _dragMode = DragMode.None;
         _dragRegion = null;
         _handle = Handle.None;
@@ -521,19 +553,25 @@ public partial class VideoMaskEditor : UserControl
         return new NormalizedRect(left, top, right - left, bottom - top);
     }
 
+    /// <summary>The topmost mask here that a drag would move, or else the topmost one that a click would pick.</summary>
     private BlurRegion? HitRegion(DisplayPoint point)
     {
         if (_session is null) return null;
         var viewport = Viewport;
+        BlurRegion? outOfRange = null;
         for (var index = _session.Regions.Count - 1; index >= 0; index--)
-            if (VideoCoordinateMapper.NormalizedToDisplay(_session.Regions[index].Bounds, viewport).Contains(point))
-                return _session.Regions[index];
-        return null;
+        {
+            var region = _session.Regions[index];
+            if (!VideoCoordinateMapper.NormalizedToDisplay(region.Bounds, viewport).Contains(point)) continue;
+            if (_grab.CanGrab(region, _previewTime)) return region;
+            outOfRange ??= region;
+        }
+        return outOfRange;
     }
 
     private Handle HitHandle(DisplayPoint point)
     {
-        if (_session?.SelectedRegion is null) return Handle.None;
+        if (!CanGrabSelected || _session?.SelectedRegion is null) return Handle.None;
         var rect = VideoCoordinateMapper.NormalizedToDisplay(_session.SelectedRegion.Bounds, Viewport);
         // A tiny mask must stay movable: anything strictly inside it is Move, handles are grabbed from the outside only.
         var tiny = rect.Width < TinyRectSize || rect.Height < TinyRectSize;
@@ -579,6 +617,7 @@ public partial class VideoMaskEditor : UserControl
     {
         if (Overlay is null) return;
         Overlay.Children.Clear();
+        WatchFrames();
         if (_session?.Video is null) { _activity.Clear(); return; }
 
         // Pass 1: live previews (underneath every outline so labels/handles stay readable).
@@ -606,6 +645,7 @@ public partial class VideoMaskEditor : UserControl
 
         var selectedRect = default(DisplayRect);
         var hasSelected = false;
+        _handlesShown = CanGrabSelected;
         foreach (var region in _session.Regions)
         {
             var active = IsActive(region);
@@ -619,7 +659,7 @@ public partial class VideoMaskEditor : UserControl
                 if (!ReferenceEquals(outline.Label.Text, region.Name)) outline.Label.Text = region.Name;
                 PlaceOutline(outline, rect);
             }
-            if (selected) { selectedRect = rect; hasSelected = true; }
+            if (selected) { selectedRect = rect; hasSelected = _handlesShown; }
         }
 
         if (CleanPreview) return;
@@ -808,6 +848,17 @@ public partial class VideoMaskEditor : UserControl
             Canvas.SetLeft(sample, -padding);
             Canvas.SetTop(sample, -padding);
         }
+    }
+
+    /// <summary>WPF keeps composing every frame while anyone listens to Rendering, so listen only while a pixelated mask is showing.</summary>
+    private void WatchFrames()
+    {
+        var needed = IsLoaded && _session?.Video is not null &&
+                     _session.Regions.Any(region => region.Style == CensorStyle.Pixelate && IsActive(region));
+        if (needed == _watchingFrames) return;
+        _watchingFrames = needed;
+        if (needed) CompositionTarget.Rendering += RefreshPixelPreviews;
+        else CompositionTarget.Rendering -= RefreshPixelPreviews;
     }
 
     private void RefreshPixelPreviews(object? sender, EventArgs e)

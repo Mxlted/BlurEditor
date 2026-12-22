@@ -1,6 +1,9 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using BlurEditor.Models;
 using BlurEditor.Services;
@@ -163,6 +166,9 @@ public partial class MainWindow
             _settings.RemoveAudioOnExport, keptRanges, _settings.OmitSourceMetadata, collisionPolicy);
         using var cancellation = _exportCancellation = new CancellationTokenSource();
         _cancelRequested = false;
+        var work = _session.Capture().Fingerprint;   // editing is locked until the export ends
+        PowerService.KeepAwake(true);
+        TaskbarProgress.ProgressState = TaskbarItemProgressState.Indeterminate;
         SetEditingEnabled(false);
         ExportStatePanel.Visibility = Visibility.Visible;
         ProgressPanel.Visibility = Visibility.Visible;
@@ -178,11 +184,13 @@ public partial class MainWindow
         {
             if (_cancelRequested || !ReferenceEquals(_exportCancellation, cancellation)) return;
             ExportProgressBar.Value = value.Percent;
+            TaskbarProgress.ProgressState = TaskbarItemProgressState.Normal;
+            TaskbarProgress.ProgressValue = value.Fraction;
             ProgressText.Text = $"{value.Percent}%";
             var speed = value.Elapsed.TotalSeconds > 0 ? value.Processed.TotalSeconds / value.Elapsed.TotalSeconds : 0;
             var parts = new List<string> { $"Processed {Timecode.Format(value.Processed)} / {Timecode.Format(request.OutputDuration)}" };
             if (speed > 0) parts.Add($"{speed:F1}× speed");
-            parts.Add($"{value.Elapsed:hh\\:mm\\:ss} elapsed");
+            if (value.Remaining is { } remaining) parts.Add($"{Timecode.FormatShort(remaining)} left");
             ProgressDetailText.Text = string.Join("  ·  ", parts);
         });
 
@@ -221,6 +229,8 @@ public partial class MainWindow
         finally
         {
             _exportCancellation = null;
+            PowerService.KeepAwake(false);
+            TaskbarProgress.ProgressState = TaskbarItemProgressState.None;
             SetEditingEnabled(true);
             if (_closeAfterExport) _ = Dispatcher.BeginInvoke(Close);
         }
@@ -229,6 +239,7 @@ public partial class MainWindow
         if (result.Success && result.OutputPath is { } finalPath)
         {
             _completedOutput = finalPath;
+            _exportedWork = work;
             ProgressPanel.Visibility = Visibility.Collapsed;
             CompletePanel.Visibility = Visibility.Visible;
             CompletedPathText.Text = finalPath;
@@ -300,8 +311,24 @@ public partial class MainWindow
 
     // ---------------------------------------------------------------- state panel
 
-    private void OpenOutput_Click(object sender, RoutedEventArgs e) { if (_completedOutput is not null) Process.Start(new ProcessStartInfo(_completedOutput) { UseShellExecute = true }); }
-    private void ShowOutput_Click(object sender, RoutedEventArgs e) { if (_completedOutput is not null) ShowInExplorer(_completedOutput); }
+    private void OpenOutput_Click(object sender, RoutedEventArgs e)
+    {
+        if (!FindOutput(out var path)) return;
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Win32Exception exception) { SetStatus($"Windows could not open the video: {exception.Message}", isError: true); }
+    }
+
+    private void ShowOutput_Click(object sender, RoutedEventArgs e) { if (FindOutput(out var path)) ShowInExplorer(path); }
+
+    /// <summary>The exported file, unless it was moved or deleted after the export; then the status line says so.</summary>
+    private bool FindOutput([NotNullWhen(true)] out string? path)
+    {
+        path = _completedOutput;
+        if (File.Exists(path)) return true;
+        SetStatus("The exported video was moved or deleted", isError: true);
+        return false;
+    }
+
     private void Done_Click(object sender, RoutedEventArgs e) => ExportStatePanel.Visibility = Visibility.Collapsed;
 
     private void ShowDetails_Click(object sender, RoutedEventArgs e)

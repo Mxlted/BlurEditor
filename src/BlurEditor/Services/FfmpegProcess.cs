@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using BlurEditor.Models;
 
 namespace BlurEditor.Services;
 
@@ -15,7 +18,9 @@ internal static class FfmpegProcess
     {
         var start = new ProcessStartInfo(executable)
         {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            // Both tools write UTF-8 whatever the system code page is; file names in error details would be garbled otherwise.
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         return start;
@@ -25,24 +30,39 @@ internal static class FfmpegProcess
     /// Runs the tool to completion, reading both streams concurrently. Cancellation kills the child, waits for it to
     /// exit (so its files are released) and then surfaces the <see cref="OperationCanceledException"/>.
     /// </summary>
-    internal static async Task<(int ExitCode, string StdOut, string StdErr)> RunAsync(string executable, IEnumerable<string> arguments, CancellationToken token)
+    /// <param name="onProgress">Receives how much output FFmpeg has written; needs <see cref="ReportProgress"/> among the arguments.</param>
+    internal static async Task<(int ExitCode, string StdOut, string StdErr)> RunAsync(
+        string executable, IEnumerable<string> arguments, CancellationToken token, Action<TimeSpan>? onProgress = null)
     {
         using var process = Process.Start(StartInfo(executable, arguments))
                             ?? throw new InvalidOperationException($"{Path.GetFileName(executable)} could not be started.");
         using var registration = token.Register(() => Kill(process));
-        var stdOut = process.StandardOutput.ReadToEndAsync();
-        var stdErr = process.StandardError.ReadToEndAsync();
         try
         {
+            var stdOut = onProgress is null ? process.StandardOutput.ReadToEndAsync() : ReadProgressAsync(process.StandardOutput, onProgress);
+            var stdErr = process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync(token);
+            return (process.ExitCode, await stdOut, await stdErr);
         }
-        catch (OperationCanceledException)
+        catch
         {
             Kill(process);
             await WaitForExitQuietlyAsync(process);
             throw;
         }
-        return (process.ExitCode, await stdOut, await stdErr);
+    }
+
+    /// <summary>Arguments that make FFmpeg write its progress to standard output.</summary>
+    internal static readonly string[] ReportProgress = ["-progress", "pipe:1", "-nostats"];
+
+    private static async Task<string> ReadProgressAsync(StreamReader output, Action<TimeSpan> onProgress)
+    {
+        // No token here: killing FFmpeg closes the pipe, which ends the loop.
+        while (await output.ReadLineAsync() is { } line)
+            if (line.StartsWith("out_time=", StringComparison.Ordinal) &&
+                TimeSpan.TryParse(line["out_time=".Length..], CultureInfo.InvariantCulture, out var written))
+                onProgress(written);
+        return string.Empty;
     }
 
     internal static void Kill(Process process)
@@ -54,6 +74,17 @@ internal static class FfmpegProcess
     internal static async Task WaitForExitQuietlyAsync(Process process)
     {
         try { await process.WaitForExitAsync().WaitAsync(ExitGrace); } catch { }
+    }
+
+    /// <summary>
+    /// AAC at 96 kbit/s per channel (192 for stereo), less for low sample rates and at most 512. Asking for more is not just
+    /// wasteful: FFmpeg's AAC encoder never finishes on some mono recordings when it cannot spend the bits it is given.
+    /// </summary>
+    internal static string[] EncodeAac(VideoMetadata video)
+    {
+        var channels = video.AudioChannels > 0 ? video.AudioChannels : 2;
+        var perChannel = video.AudioSampleRate > 0 ? Math.Min(96_000, video.AudioSampleRate * 5 / 2) : 96_000;
+        return ["-c:a", "aac", "-b:a", $"{Math.Min(512_000, channels * perChannel) / 1000}k"];
     }
 
     internal static void Add(ICollection<string> destination, params string[] values)

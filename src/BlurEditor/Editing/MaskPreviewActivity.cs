@@ -7,8 +7,7 @@ public sealed class MaskPreviewActivity
 {
     private readonly HashSet<Guid> _active = [];
 
-    public static bool IsActive(BlurRegion region, TimeSpan time) => region.Enabled &&
-        (region.TimingMode == MaskTimingMode.EntireVideo || (time >= region.Start && time <= region.End));
+    public static bool IsActive(BlurRegion region, TimeSpan time) => region.Enabled && region.IsInRange(time);
 
     /// <returns>True only when the visible set changed. The usual playback tick allocates nothing.</returns>
     public bool Update(IList<BlurRegion> regions, TimeSpan time)

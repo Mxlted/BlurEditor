@@ -44,6 +44,8 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _openCancellation;
     private CancellationTokenSource? _exportCancellation;
     private EditorSnapshot? _pendingEdit;
+    /// <summary>Fingerprint of the masks and cuts in the last successful export of this video.</summary>
+    private string? _exportedWork;
     private bool _proxyAttempted;
     private bool _proxyInProgress;
     private bool _openingVideo;
@@ -82,7 +84,7 @@ public partial class MainWindow : Window
         _session.Clip.Changed += Clip_Changed;
         _history.Changed += (_, _) => RefreshHistoryButtons();
         StartView.SetRecentFiles(settings.RecentFiles);
-        ThemeService.Changed += ApplyWindowChrome;
+        WindowChromeService.Attach(this);
 
         Width = Math.Max(MinWidth, settings.WindowWidth);
         Height = Math.Max(MinHeight, settings.WindowHeight);
@@ -108,30 +110,16 @@ public partial class MainWindow : Window
 
     // ---------------------------------------------------------------- lifecycle
 
-    /// <summary>The title-bar chrome needs the HWND, which exists from SourceInitialized on — applying it in Loaded flashes a light caption first.</summary>
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        base.OnSourceInitialized(e);
-        ApplyWindowChrome();   // immersive-dark flag before the first paint (no light caption flash)
-    }
-
-    protected override void OnContentRendered(EventArgs e)
-    {
-        base.OnContentRendered(e);
-        ApplyWindowChrome();   // DWM ignores caption/border colours set before the window is composed
-    }
-
-    private void ApplyWindowChrome() => WindowChromeService.Apply(this, ThemeService.CurrentIsDark);
-
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         _playbackTimer.Start();
         AppLogger.Info($"BlurEditor {Assembly.GetExecutingAssembly().GetName().Version} started");
-        await InitializeToolsAsync();
-        if (_closing) return;
-        if (string.IsNullOrWhiteSpace(_initialPath)) return;
+        // FFmpeg is located right away; only the encoder check takes a moment, and opening a video does not depend on it.
+        var encoderCheck = InitializeToolsAsync();
         if (File.Exists(_initialPath)) await OpenVideoAsync(_initialPath);
-        else ShowError("Could not open video", "The file passed on the command line does not exist.", _initialPath);
+        else if (!string.IsNullOrWhiteSpace(_initialPath))
+            ShowError("Could not open video", "The file passed on the command line does not exist.", _initialPath);
+        await encoderCheck;
     }
 
     private void Window_Closing(object? sender, CancelEventArgs e)
@@ -151,9 +139,13 @@ public partial class MainWindow : Window
                 return; // ExportAsync closes the window once FFmpeg and the staging file are released.
             }
         }
+        else if (!_closeAfterExport && !ConfirmDiscardingWork("Close BlurEditor?", "Close anyway?"))
+        {
+            e.Cancel = true;
+            return;
+        }
 
         _closing = true;
-        ThemeService.Changed -= ApplyWindowChrome;
         CancelOpenRequest();
         _exportCancellation?.Cancel();
         _playbackTimer.Stop();
@@ -239,7 +231,7 @@ public partial class MainWindow : Window
         if (ReferenceEquals(sender, ConfigureToolsButton))
             dialog.Loaded += (_, _) => dialog.FocusMediaTools();
         if (dialog.ShowDialog() != true) return;
-        ThemeService.Apply(_settings.Theme);   // raises ThemeService.Changed → ApplyWindowChrome
+        ThemeService.Apply(_settings.Theme);   // raises ThemeService.Changed, which also repaints the title bars
         VideoEditor.DefaultStrength = _settings.DefaultBlurStrength;
         SyncQualityMenu();
         if (_ffmpeg is null || _nvencStatus is { Available: false } ||
@@ -282,13 +274,7 @@ public partial class MainWindow : Window
             ShowError("FFmpeg is required", "Choose the folder containing ffmpeg.exe and ffprobe.exe.", string.Empty, showMediaSettings: true);
             return;
         }
-        var hasWork = _session.Regions.Count > 0 || ClipModel.HasEdits || ClipModel.HasCuts || _history.CanUndo || _history.CanRedo;
-        if (hasWork)
-        {
-            var choice = MessageBox.Show(this, "Opening this video will discard the current masks, trim, cuts and edit history. Continue?",
-                "Replace current edit?", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            if (choice != MessageBoxResult.Yes) return;
-        }
+        if (!ConfirmDiscardingWork("Replace current edit?", "Open the other video anyway?")) return;
 
         VideoEditor.CancelInteraction();
         _scrubbing = false;
@@ -319,6 +305,7 @@ public partial class MainWindow : Window
             EditMode.IsChecked = true;
             _history.Clear();
             _pendingEdit = null;
+            _exportedWork = null;
             _proxyAttempted = false;
             VideoEditor.DefaultStrength = _settings.DefaultBlurStrength;
             _syncingSlider = true;
@@ -342,14 +329,15 @@ public partial class MainWindow : Window
 #if DEBUG
             SeedSmokeSession();
 #endif
-            if (metadata.HasMultipleVideoStreams)
+            if (metadata.NeedsPreviewProxy)
             {
-                // MediaElement cannot select a stream. Use the same picture that the export filters will receive.
+                // MediaElement cannot select a stream, and it misplaces frames in some files. Show the pictures, at the
+                // times, that the export filters will receive.
                 _ = PreparePreviewProxyAsync(metadata, previewService, request);
             }
             else
             {
-                VideoEditor.LoadMedia(fullPath);
+                VideoEditor.LoadMedia(fullPath, metadata.PlayerOffset);
                 _ = WatchPreviewOpenAsync(token);
             }
         }
@@ -371,6 +359,15 @@ public partial class MainWindow : Window
                 RefreshExportAvailability();
             }
         }
+    }
+
+    /// <summary>Masks and cuts live only in this window. Asks before dropping any that were changed since the last successful export.</summary>
+    private bool ConfirmDiscardingWork(string title, string question)
+    {
+        if (_session.Regions.Count == 0 && !ClipModel.HasEdits && !ClipModel.HasCuts) return true;
+        if (_session.Capture().Fingerprint == _exportedWork) return true;
+        return MessageBox.Show(this, $"Your masks and cuts have not been exported and will be lost. {question}", title,
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     }
 
     private void CancelOpenRequest()
@@ -476,8 +473,15 @@ public partial class MainWindow : Window
 
     private async void Window_Drop(object sender, DragEventArgs e)
     {
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.FirstOrDefault(File.Exists) is { } file)
-            await OpenVideoAsync(file);
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        if (files.FirstOrDefault(File.Exists) is not { } file)
+        {
+            SetStatus("Drop a video file, not a folder", isError: true);
+            return;
+        }
+        // The window the file came from stays frozen until this handler returns, so let it finish before asking anything.
+        await Dispatcher.Yield();
+        await OpenVideoAsync(file);
     }
 
     private void Window_DragOver(object sender, DragEventArgs e)
@@ -508,6 +512,9 @@ public partial class MainWindow : Window
         if (plain && key == Key.Space && focused is ButtonBase && (focused is ToggleButton || _keyboardNavigating)) return;
         if (plain && focused is ToggleButton && key is Key.Left or Key.Right or Key.Up or Key.Down) return;
         if (plain && focused is Slider && key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End) return;
+
+        // One action per press for keys that toggle, create or delete: holding Delete would otherwise remove mask after mask.
+        if (e.IsRepeat && key is Key.Space or Key.Delete or Key.Back or Key.C or Key.D or Key.E or Key.O or Key.P or Key.S) { e.Handled = true; return; }
 
         // Clipboard and transport work at all times — while exporting and while a drag is live.
         if (modifiers == ModifierKeys.Control && key == Key.C) { CopyCurrentTimecode(); e.Handled = true; return; }

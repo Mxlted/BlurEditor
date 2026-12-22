@@ -544,16 +544,6 @@
         </DrawingBrush.Drawing>
     </DrawingBrush>
 
-    <!-- VideoMaskEditor: semi-transparent checker laid over the Pixelate preview. -->
-    <DrawingBrush x:Key="PixelateCheckerBrush" TileMode="Tile" Viewport="0,0,12,12" ViewportUnits="Absolute">
-        <DrawingBrush.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="#30FFFFFF" Geometry="M0,0 L6,0 6,6 0,6 Z M6,6 L12,6 12,12 6,12 Z" />
-                <GeometryDrawing Brush="#30000000" Geometry="M6,0 L12,0 12,6 6,6 Z M0,6 L6,6 6,12 0,12 Z" />
-            </DrawingGroup>
-        </DrawingBrush.Drawing>
-    </DrawingBrush>
-
     <!-- Menus (Open ▾ recent files, Export ▾): dark-theme friendly ContextMenu / MenuItem / Separator. -->
     <Style TargetType="ContextMenu">
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />

@@ -14,6 +14,13 @@ public static class Timecode
         return $"{totalHours:00}:{value.Minutes:00}:{value.Seconds:00}.{value.Milliseconds:000}";
     }
 
+    /// <summary>A rough length for people: "0:42", "12:05" or "1:02:05". Rounds up, so that it never says nothing is left.</summary>
+    public static string FormatShort(TimeSpan value)
+    {
+        value = TimeSpan.FromSeconds(Math.Ceiling(Math.Max(0, value.TotalSeconds)));
+        return value.TotalHours >= 1 ? $"{(long)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}" : $"{value.Minutes}:{value.Seconds:00}";
+    }
+
     /// <summary>
     /// Accepts bare seconds ("5", "3.25", "1e3"), minutes:seconds ("1:30" is 90 s — <see cref="TimeSpan"/> itself would
     /// read it as 1 h 30 min, and a bare "5" as 5 days) and full hh:mm:ss[.fff]. Never throws: non-finite, negative

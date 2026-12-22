@@ -20,7 +20,11 @@ public sealed record ExportRequest(string InputPath, string OutputPath, VideoMet
 
 public sealed record ExportProgress(double Fraction, TimeSpan Processed, TimeSpan Elapsed)
 {
+    private static readonly TimeSpan SettlingTime = TimeSpan.FromSeconds(2);
+
     public int Percent => (int)Math.Clamp(Math.Round(Fraction * 100), 0, 100);
+    /// <summary>Time left at the average speed so far; <c>null</c> while it is too early to tell.</summary>
+    public TimeSpan? Remaining => Fraction is > 0.01 and <= 1 && Elapsed >= SettlingTime ? Elapsed * ((1 - Fraction) / Fraction) : null;
 }
 
 public sealed record ExportResult(bool Success, bool Cancelled, string? ErrorMessage, string TechnicalDetails)

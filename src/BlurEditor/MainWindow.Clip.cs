@@ -138,7 +138,7 @@ public partial class MainWindow
     private TimeSpan SkipRemovedDuringPlayback(TimeSpan position)
     {
         if (!ClipModel.HasEdits || ClipModel.IsKept(position)) return position;
-        if (_lastSkipTarget is { } lastTarget && position < lastTarget && _sinceLastSkip.Elapsed < SkipSettleTime) return position;
+        if (_lastSkipTarget is { } lastTarget && position < lastTarget && _sinceLastSkip.Elapsed < SkipSettleTime) return lastTarget;
         var next = ClipModel.NextKeptTime(position);
         _sinceLastSkip.Restart();
         if (next is { } target)

@@ -72,16 +72,21 @@ public partial class MainWindow
     {
         _proxyAttempted = true;
         var token = request.Token;
-        VideoEditor.ShowBusy("Preparing a compatible preview…");
+        const string preparing = "Preparing a compatible preview…";
+        VideoEditor.ShowBusy(preparing);
         SetStatus("Creating a local preview proxy…");
         _proxyInProgress = true;
+        var progress = new Progress<double>(fraction =>
+        {
+            if (_proxyInProgress && ReferenceEquals(request, _openCancellation)) VideoEditor.ShowBusy($"{preparing} {(int)(fraction * 100)}%");
+        });
         try
         {
-            var proxy = await service.CreateAsync(video, token);
+            var proxy = await service.CreateAsync(video, progress, token);
             token.ThrowIfCancellationRequested();
             if (_closing || !ReferenceEquals(request, _openCancellation)) return;
             _proxyInProgress = false;
-            VideoEditor.LoadMedia(proxy);
+            VideoEditor.LoadMedia(proxy, TimeSpan.Zero);
             _ = WatchPreviewOpenAsync(token);
         }
         catch (OperationCanceledException) { }
@@ -113,6 +118,9 @@ public partial class MainWindow
         if (_scrubbing) { _resumeAfterScrub = !_resumeAfterScrub; return; }
         RewindIfPastClipEnd();
         VideoEditor.TogglePlayback();
+        // The player stops up to a frame away from the position it reports. Seek to that position, so that the picture,
+        // the playhead and whatever is edited next all mean the same frame.
+        if (!VideoEditor.IsPlaying) SeekTo(SkipRemovedDuringPlayback(VideoEditor.Position));
         SyncPlayButton();
     }
 

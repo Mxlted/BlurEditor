@@ -63,7 +63,7 @@ public partial class MainWindow
     {
         if (VideoEditor is not null) VideoEditor.CleanPreview = ReferenceEquals(sender, PreviewMode);
     }
-    private void Inspector_StatusMessage(object? sender, string message) => SetStatus(message);
+    private void Inspector_StatusMessage(object? sender, string message) => SetStatus(message, isError: true);
     private void Inspector_SetToPlayheadRequested(object? sender, bool isStart) { if (isStart) SetSelectedStart(); else SetSelectedEnd(); }
 
     private void Undo()
@@ -191,33 +191,14 @@ public partial class MainWindow
 
     // ---------------------------------------------------------------- timing (I / O / set-to-playhead)
 
-    private void SetSelectedStart()
-    {
-        if (_session.SelectedRegion is not { } region || _session.Video is not { } video) return;
-        var end = region.TimingMode == MaskTimingMode.CustomRange && region.End > TimeSpan.Zero ? region.End : video.Duration;
-        var latestStart = end - BlurRegion.MinimumRangeLength;
-        if (latestStart < TimeSpan.Zero) latestStart = TimeSpan.Zero;
-        var start = _session.CurrentTime > latestStart ? latestStart : _session.CurrentTime;
-        CommitRegionChange(r =>
-        {
-            r.SetRange(start, end);
-            r.TimingMode = MaskTimingMode.CustomRange;
-        });
-        SetStatus($"Start set to {Timecode.Format(start)}");
-    }
+    private void SetSelectedStart() => SetSelectedRange((region, duration) => region.StartAt(_session.CurrentTime, duration));
+    private void SetSelectedEnd() => SetSelectedRange((region, duration) => region.EndAt(_session.CurrentTime, duration));
 
-    private void SetSelectedEnd()
+    private void SetSelectedRange(Action<BlurRegion, TimeSpan> change)
     {
         if (_session.SelectedRegion is not { } region || _session.Video is not { } video) return;
-        var earliestEnd = region.Start + BlurRegion.MinimumRangeLength;
-        if (earliestEnd > video.Duration) earliestEnd = video.Duration;
-        var end = _session.CurrentTime < earliestEnd ? earliestEnd : _session.CurrentTime;
-        CommitRegionChange(r =>
-        {
-            r.SetRange(r.Start > end ? end : r.Start, end);
-            r.TimingMode = MaskTimingMode.CustomRange;
-        });
-        SetStatus($"End set to {Timecode.Format(end)}");
+        CommitRegionChange(r => change(r, video.Duration));
+        SetStatus($"{region.Name} covers {Timecode.Format(region.Start)} – {Timecode.Format(region.End)}");
     }
 
     private void CopyCurrentTimecode()
