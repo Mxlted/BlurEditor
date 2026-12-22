@@ -23,9 +23,17 @@ public sealed partial record VideoMetadata
     public string PixelFormat { get; init; } = "unknown";
     public string? ColorRange { get; init; }
     public string? ColorSpace { get; init; }
+    /// <summary>Size of the pictures FFmpeg decodes, before it turns them upright. Edges that the file wants cut off do not count.</summary>
     public int CodedWidth { get; init; }
     public int CodedHeight { get; init; }
+    /// <summary>The same with the filling that an encoder adds on the right and at the bottom to complete its last blocks; 0 when unknown.</summary>
+    public int FilledWidth { get; init; }
+    public int FilledHeight { get; init; }
+    /// <summary>The file wants its edges cut off (MP4 'clap', Matroska PixelCrop). FFmpeg does that, Windows' player does not.</summary>
+    public bool IsCropped { get; init; }
     public int RotationDegrees { get; init; }
+    /// <summary>The file asks for a mirrored picture, as some front cameras do.</summary>
+    public bool IsMirrored { get; init; }
     public double SampleAspectRatio { get; init; } = 1;
     public double FrameRate { get; init; }
     public TimeSpan Duration { get; init; }
@@ -44,8 +52,13 @@ public sealed partial record VideoMetadata
     public bool SeeksExactly => Container is not ("mpegts" or "mpeg");
     /// <summary>The file plays in Windows, but not on the timeline the export uses.</summary>
     public bool HasMisleadingPlayback { get; init; }
+    /// <summary>
+    /// Windows' player ignores cropping, mirroring and rotation. The stage turns recordings from phones itself, because a quarter
+    /// turn swaps width and height, so the player's size proves that it has not turned them (see <see cref="Editing.PlayerPicture"/>).
+    /// </summary>
+    public bool HasMisleadingShape => IsCropped || IsMirrored || RotationDegrees != 0 && (!IsQuarterTurn || CodedWidth == CodedHeight);
     /// <summary>The source cannot be previewed faithfully as it is; play a converted copy instead.</summary>
-    public bool NeedsPreviewProxy => HasMultipleVideoStreams || !SeeksExactly || HasMisleadingPlayback;
+    public bool NeedsPreviewProxy => HasMultipleVideoStreams || !SeeksExactly || HasMisleadingPlayback || HasMisleadingShape;
     /// <summary>True when the source has an audio stream (even one whose codec is unknown); defaults to "a codec was named".</summary>
     public bool HasAudio { get => _hasAudio ?? !string.IsNullOrWhiteSpace(AudioCodec); init => _hasAudio = value; }
     public string AudioLabel => HasAudio ? (string.IsNullOrWhiteSpace(AudioCodec) ? "AUDIO" : AudioCodec.ToUpperInvariant()) : "NO AUDIO";

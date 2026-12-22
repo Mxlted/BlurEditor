@@ -72,6 +72,8 @@ var tests = new (string Name, Action Run)[]
     ("session apply restores selection and keeps the clip instance", SessionApplyRestoresSelection),
     ("next free name reuses gaps", NextFreeNameReusesGaps),
     ("rotation variants swap dimensions and invert SAR", RotationVariants),
+    ("turned, mirrored and cropped files are recognized", ProbePictureShape),
+    ("the stage makes up for sideways pictures and filling", PlayerPictures),
     ("pixel mapping edge cases", PixelMappingEdges),
     ("overlay keeps the source pixel format", OverlayKeepsPixelFormat),
     ("timed mask enable runs before the trim chain", TimedMaskRunsBeforeTrim),
@@ -1112,6 +1114,57 @@ static void RotationVariants()
     Near(9d / 16d, rotatedAnamorphic.DisplayAspectRatio);
 }
 
+static void ProbePictureShape()
+{
+    static VideoMetadata Shape(string sideData, string more = "") =>
+        FfprobeService.ParseMetadata("clip.mp4", ProbeOutput("mov,mp4,m4a,3gp,3g2,mj2", picture: $"\"coded_width\":640,\"coded_height\":384,{more}\"side_data_list\":[{sideData}],"));
+    static string Matrix(int rotation, int a, int b, int c, int d) =>
+        $$"""{"side_data_type":"Display Matrix","displaymatrix":"\n00000000: {{a * 65536,11}} {{b * 65536,11}} 0\n00000001: {{c * 65536,11}} {{d * 65536,11}} 0\n00000002: 0 0 1073741824\n","rotation":{{rotation}}}""";
+    var phone = Shape(Matrix(-90, 0, 1, -1, 0));
+    Equal(-90, phone.RotationDegrees);
+    Equal("360 × 640", phone.ResolutionLabel);
+    Equal(384, phone.FilledHeight);
+    False(phone.IsMirrored || phone.IsCropped || phone.NeedsPreviewProxy);
+    True(Shape(Matrix(180, -1, 0, 0, -1)).NeedsPreviewProxy);
+    // FFprobe's angle alone would hide these: a vertical flip reads 0 and a horizontal one 180.
+    True(Shape(Matrix(0, 1, 0, 0, -1)) is { IsMirrored: true, NeedsPreviewProxy: true });
+    True(Shape(Matrix(180, -1, 0, 0, 1)) is { IsMirrored: true, NeedsPreviewProxy: true });
+    True(Shape(Matrix(90, 0, 1, 1, 0)) is { IsMirrored: true, IsQuarterTurn: true, NeedsPreviewProxy: true });
+    // FFmpeg cuts these edges off before the masks are applied, so they must not count.
+    var cropped = Shape("""{"side_data_type":"Frame Cropping","crop_top":30,"crop_bottom":18,"crop_left":40,"crop_right":24}""");
+    Equal("576 × 312", cropped.ResolutionLabel);
+    True(cropped is { IsCropped: true, NeedsPreviewProxy: true });
+    // FFmpeg ignores this tag, so the app must do so too.
+    var tagged = Shape("", "\"tags\":{\"rotate\":\"90\"},");
+    Equal("640 × 360", tagged.ResolutionLabel);
+    False(tagged.NeedsPreviewProxy);
+}
+
+static void PlayerPictures()
+{
+    // What Windows' player reported for such files.
+    var phone = Metadata(1920, 1080) with { RotationDegrees = -90, FilledWidth = 1920, FilledHeight = 1088 };
+    Equal(new PlayerPicture(90, 1, 1), PlayerPicture.Find(phone, 1920, 1080));
+    Equal(new PlayerPicture(90, 1, 1080d / 1088), PlayerPicture.Find(phone, 1920, 1088));
+    Equal(new PlayerPicture(-90, 1, 1), PlayerPicture.Find(phone with { RotationDegrees = 90 }, 1920, 1080));
+    var recording = Metadata(1366, 768) with { FilledWidth = 1376, FilledHeight = 768 };
+    Equal(PlayerPicture.Upright, PlayerPicture.Find(recording, 1366, 768));
+    Equal(new PlayerPicture(0, 1366d / 1376, 1), PlayerPicture.Find(recording, 1376, 768));
+    var wide = Metadata(1440, 1080) with { SampleAspectRatio = 4d / 3, FilledWidth = 1440, FilledHeight = 1088 };
+    Equal(PlayerPicture.Upright, PlayerPicture.Find(wide, 1920, 1080));
+    Equal(PlayerPicture.Upright, PlayerPicture.Find(wide, 1440, 1080));   // AVI
+    Equal(new PlayerPicture(0, 1, 1080d / 1088), PlayerPicture.Find(wide, 1920, 1088));
+    Equal(PlayerPicture.Upright, PlayerPicture.Find(Metadata(720, 480) with { SampleAspectRatio = 32d / 27 }, 853, 480));
+    // No safe explanation: sound without a picture, turned already, unknown filling, pixels of another shape, cropped by more than a block.
+    True(PlayerPicture.Find(Metadata(), 0, 0) is null);
+    True(PlayerPicture.Find(phone, 1080, 1920) is null);
+    True(PlayerPicture.Find(Metadata(), 1920, 1088) is null);
+    True(PlayerPicture.Find(Metadata(720, 480), 853, 480) is null);
+    True(PlayerPicture.Find(Metadata(1216, 688) with { FilledWidth = 1280, FilledHeight = 720 }, 1280, 720) is null);
+    // The size of a square picture does not show whether it was turned.
+    True((Metadata(1080, 1080) with { RotationDegrees = -90 }).NeedsPreviewProxy);
+}
+
 static void PixelMappingEdges()
 {
     Equal(new PixelRect(0, 0, 1920, 1080), VideoCoordinateMapper.NormalizedToPixels(new NormalizedRect(0, 0, 1, 1), 1920, 1080));
@@ -1582,9 +1635,9 @@ static BlurRegion TimedRegion(double start, double end)
 static FrameTiming Measured(params (double Time, double Frame)[] frames) => new(TimeSpan.FromSeconds(1d / 30),
     frames.ToDictionary(item => TimeSpan.FromSeconds(item.Time), item => new FrameOnScreen(TimeSpan.FromSeconds(item.Frame), TimeSpan.FromSeconds(item.Frame))));
 
-static string ProbeOutput(string container, string start = "0", string videoStart = "0", string soundStart = "0", int reordered = 0) => $$"""
+static string ProbeOutput(string container, string start = "0", string videoStart = "0", string soundStart = "0", int reordered = 0, string picture = "") => $$"""
     {"streams":[
-      {"index":0,"id":"0x1a","codec_type":"video","codec_name":"h264","width":640,"height":360,"has_b_frames":{{reordered}},
+      {"index":0,"id":"0x1a","codec_type":"video","codec_name":"h264","width":640,"height":360,{{picture}}"has_b_frames":{{reordered}},
        "avg_frame_rate":"30/1","r_frame_rate":"30/1","start_time":"{{videoStart}}","duration":"8.000000"},
       {"index":1,"codec_type":"audio","codec_name":"aac","channels":1,"sample_rate":"16000","start_time":"{{soundStart}}"}],
      "format":{"format_name":"{{container}}","start_time":"{{start}}","duration":"9.000000"} }

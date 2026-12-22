@@ -143,6 +143,9 @@ public sealed class FfprobeService(FfmpegInstallation installation)
             var duration = ParseDouble(GetString(video, "duration"));
             if (duration > 0) duration += delay;   // the stream's own length does not include a late start
             else if (hasFormat) duration = ParseDouble(GetString(format, "duration"));
+            var cropping = SideData(video).FirstOrDefault(entry => GetString(entry, "side_data_type") == "Frame Cropping");
+            var cutWidth = GetInt(cropping, "crop_left") + GetInt(cropping, "crop_right");
+            var cutHeight = GetInt(cropping, "crop_top") + GetInt(cropping, "crop_bottom");
 
             var metadata = new VideoMetadata
             {
@@ -157,9 +160,13 @@ public sealed class FfprobeService(FfmpegInstallation installation)
                 PixelFormat = GetString(video, "pix_fmt") ?? "unknown",
                 ColorRange = GetString(video, "color_range"),
                 ColorSpace = GetString(video, "color_space"),
-                CodedWidth = GetInt(video, "width"),
-                CodedHeight = GetInt(video, "height"),
+                CodedWidth = GetInt(video, "width") - cutWidth,
+                CodedHeight = GetInt(video, "height") - cutHeight,
+                FilledWidth = GetInt(video, "coded_width"),
+                FilledHeight = GetInt(video, "coded_height"),
+                IsCropped = cutWidth + cutHeight > 0,
                 RotationDegrees = ReadRotation(video),
+                IsMirrored = IsMirrored(video),
                 SampleAspectRatio = ParseRatio(GetString(video, "sample_aspect_ratio"), 1),
                 FrameRate = avgRate > 0 ? avgRate : realRate,
                 IsVariableFrameRate = avgRate > 0 && realRate > 0 && Math.Abs(avgRate - realRate) > 0.01,
@@ -189,7 +196,9 @@ public sealed class FfprobeService(FfmpegInstallation installation)
     private static string? GetString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) ? value.ToString() : null;
     private static int GetInt(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : 0;
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : 0;
+    private static IEnumerable<JsonElement> SideData(JsonElement stream) =>
+        stream.TryGetProperty("side_data_list", out var entries) ? entries.EnumerateArray() : [];
     private static double ParseDouble(string? value) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : 0;
 
@@ -206,20 +215,26 @@ public sealed class FfprobeService(FfmpegInstallation installation)
         return double.IsFinite(ratio) && ratio > 0 ? ratio : fallback;
     }
 
+    /// <summary>Only the display matrix counts: FFmpeg turns the picture by that and ignores a "rotate" tag.</summary>
     private static int ReadRotation(JsonElement video)
     {
-        if (video.TryGetProperty("side_data_list", out var sideData))
-        {
-            foreach (var entry in sideData.EnumerateArray())
-                if (entry.TryGetProperty("rotation", out var rotation) && rotation.TryGetDouble(out var number))
-                    return NormalizeRotation((int)Math.Round(number));
-        }
-        // Older muxers write a "rotate" tag; it is a string and has been seen as "90.0".
-        if (video.TryGetProperty("tags", out var tags) && tags.TryGetProperty("rotate", out var tag) &&
-            double.TryParse(tag.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var taggedRotation) &&
-            double.IsFinite(taggedRotation))
-            return NormalizeRotation((int)Math.Round(taggedRotation));
+        foreach (var entry in SideData(video))
+            if (entry.TryGetProperty("rotation", out var rotation) && rotation.TryGetDouble(out var number))
+                return NormalizeRotation((int)Math.Round(number));
         return 0;
+    }
+
+    /// <summary>A display matrix with a negative determinant turns the picture over; FFprobe's rotation angle does not show it.</summary>
+    private static bool IsMirrored(JsonElement video)
+    {
+        foreach (var entry in SideData(video))
+        {
+            if (GetString(entry, "displaymatrix") is not { } text) continue;
+            var rows = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(row => row[(row.IndexOf(':') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(ParseDouble).ToArray()).ToArray();
+            return rows.Length >= 2 && rows[0].Length >= 2 && rows[1].Length >= 2 && rows[0][0] * rows[1][1] - rows[0][1] * rows[1][0] < 0;
+        }
+        return false;
     }
 
     private static int NormalizeRotation(int value)

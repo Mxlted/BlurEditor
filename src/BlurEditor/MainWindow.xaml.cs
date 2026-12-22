@@ -337,7 +337,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                VideoEditor.LoadMedia(fullPath, metadata.PlayerOffset);
+                VideoEditor.LoadOriginal(metadata);
                 _ = WatchPreviewOpenAsync(token);
             }
         }
@@ -387,10 +387,11 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task WatchPreviewOpenAsync(CancellationToken token)
     {
+        var watchingProxy = _proxyAttempted;
         try { await Task.Delay(PreviewOpenTimeout, token); }
         catch (OperationCanceledException) { return; }
         if (token.IsCancellationRequested || _closing || VideoEditor.IsMediaOpened || _session.Video is null || _proxyInProgress) return;
-        AppLogger.Info("Preview did not open in time; falling back.");
+        if (watchingProxy != _proxyAttempted) return;   // the original failed in the meantime; its copy has a watch of its own
         await HandlePreviewFailureAsync($"The Windows media pipeline raised neither MediaOpened nor MediaFailed within {PreviewOpenTimeout.TotalSeconds:0} seconds.");
     }
 

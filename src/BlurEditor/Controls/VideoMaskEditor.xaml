@@ -3,9 +3,11 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Focusable="True">
     <Grid x:Name="Root" Background="#0A0A0C" ClipToBounds="True">
-        <MediaElement x:Name="Player" Stretch="Uniform" LoadedBehavior="Manual" UnloadedBehavior="Manual"
-                      ScrubbingEnabled="True" IsHitTestVisible="False"
-                      MediaOpened="Player_MediaOpened" MediaEnded="Player_MediaEnded" MediaFailed="Player_MediaFailed" />
+        <!-- Shows the video alone: PlacePlayer turns the player's picture upright and moves filling out of sight. -->
+        <Canvas x:Name="Screen" IsHitTestVisible="False">
+            <MediaElement x:Name="Player" Stretch="Fill" LoadedBehavior="Manual" UnloadedBehavior="Manual" ScrubbingEnabled="True"
+                          MediaOpened="Player_MediaOpened" MediaEnded="Player_MediaEnded" MediaFailed="Player_MediaFailed" />
+        </Canvas>
         <Canvas x:Name="Overlay" Background="Transparent"
                 MouseLeftButtonDown="Overlay_MouseLeftButtonDown"
                 MouseMove="Overlay_MouseMove"

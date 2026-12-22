@@ -65,6 +65,7 @@ public partial class VideoMaskEditor : UserControl
     private readonly Ellipse[] _handles = new Ellipse[HandleCount];
     private readonly OutlineVisual _draftOutline;
     private readonly RectangleGeometry _clipGeometry = new();
+    private readonly RectangleGeometry _screenClip = new();
     private DragMode _dragMode;
     private Handle _handle;
     private BlurRegion? _dragRegion;
@@ -74,8 +75,12 @@ public partial class VideoMaskEditor : UserControl
     private uint? _drawStartColor;
     private bool _interactionStarted;
     private bool _isPlaying;
+    private bool _opening;
     private bool _mediaOpened;
     private TimeSpan _playerOffset;
+    /// <summary>The video when its own file is playing; <c>null</c> for a converted copy.</summary>
+    private VideoMetadata? _original;
+    private PlayerPicture _picture = PlayerPicture.Upright;
     private TimeSpan _previewTime;
     private readonly MaskPreviewActivity _activity = new();
     private readonly StageGrab _grab = new();
@@ -96,10 +101,8 @@ public partial class VideoMaskEditor : UserControl
             _handles[index] = handle;
         }
         Overlay.Clip = _clipGeometry;
+        Screen.Clip = _screenClip;
         SizeChanged += (_, _) => Layout();
-        // MediaElement measures to 0×0 until the media opens, then to the fitted video. Its box (and therefore the
-        // content the preview brushes see) can change without the stage resizing, so lay out on both.
-        Player.SizeChanged += (_, _) => Layout();
         IsKeyboardFocusWithinChanged += (_, _) => UpdateFocusRing();
         Loaded += (_, _) => WatchFrames();
         Unloaded += (_, _) => WatchFrames();
@@ -174,7 +177,8 @@ public partial class VideoMaskEditor : UserControl
     }
 
     public event EventHandler? MediaOpened;
-    public event EventHandler<ExceptionRoutedEventArgs>? MediaFailed;
+    /// <summary>Windows cannot play the file, or not in a way that matches the export. Carries the details.</summary>
+    public event EventHandler<string>? MediaFailed;
     public event EventHandler? PlaybackEnded;
     public event EventHandler? EditStarting;
     public event EventHandler? EditCommitted;
@@ -199,11 +203,18 @@ public partial class VideoMaskEditor : UserControl
         Redraw();
     }
 
-    /// <param name="playerOffset">What to add to a source time to find the same picture in this file.</param>
-    public void LoadMedia(string path, TimeSpan playerOffset)
+    /// <summary>Plays the file itself and makes up for what Windows' player does differently from the export.</summary>
+    public void LoadOriginal(VideoMetadata video) => LoadMedia(video.Path, video);
+
+    /// <summary>Plays a converted copy, which already has the pictures and times of the export.</summary>
+    public void LoadCopy(string path) => LoadMedia(path, null);
+
+    private void LoadMedia(string path, VideoMetadata? original)
     {
         CancelInteraction();
-        _playerOffset = playerOffset;
+        _original = original;
+        _playerOffset = original?.PlayerOffset ?? TimeSpan.Zero;
+        _opening = true;
         _mediaOpened = false;
         _isPlaying = false;
         Player.Stop();
@@ -219,6 +230,7 @@ public partial class VideoMaskEditor : UserControl
         Player.Stop();
         Player.Close();                       // releases the file handle so a temp proxy can actually be deleted
         Player.Source = null;
+        _opening = false;
         _mediaOpened = false;
         _isPlaying = false;
         UpdateToolHint();
@@ -235,7 +247,22 @@ public partial class VideoMaskEditor : UserControl
 
     private void Player_MediaOpened(object sender, RoutedEventArgs e)
     {
+        int width = Player.NaturalVideoWidth, height = Player.NaturalVideoHeight;
+        // If Windows can play only the sound of a file, it can report "failed" first and "opened" after that. By then the converted copy,
+        // which always has a picture, may be loading.
+        if (!_opening || _original is null && (width <= 0 || height <= 0)) return;
+        _opening = false;
+        var picture = _original is null ? PlayerPicture.Upright : PlayerPicture.Find(_original, width, height);
+        if (picture is null)
+        {
+            ClearMedia();
+            MediaFailed?.Invoke(this, $"Windows' player shows a picture of {width} × {height} pixels, which does not fit this video.");
+            return;
+        }
+        _picture = picture.Value;
+        Player.LayoutTransform = _picture.Turn == 0 ? Transform.Identity : new RotateTransform(_picture.Turn);
         _mediaOpened = true;
+        Layout();
         Player.Play();
         Player.Pause();
         Position = TimeSpan.Zero;
@@ -250,9 +277,10 @@ public partial class VideoMaskEditor : UserControl
 
     private void Player_MediaFailed(object sender, ExceptionRoutedEventArgs e)
     {
+        _opening = false;
         _mediaOpened = false;
         _isPlaying = false;
-        MediaFailed?.Invoke(this, e);
+        MediaFailed?.Invoke(this, e.ErrorException.ToString());
     }
 
     private void RegionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -642,6 +670,7 @@ public partial class VideoMaskEditor : UserControl
         var viewport = Viewport;
         _clipGeometry.Rect = new Rect(viewport.X - ClipInflate, viewport.Y - ClipInflate,
             Math.Max(0, viewport.Width + ClipInflate * 2), Math.Max(0, viewport.Height + ClipInflate * 2));
+        PlacePlayer(viewport);
 
         var selectedRect = default(DisplayRect);
         var hasSelected = false;
@@ -674,6 +703,21 @@ public partial class VideoMaskEditor : UserControl
         else _draftOutline.Border.Visibility = Visibility.Collapsed;
 
         PlaceHandles(selectedRect, hasSelected);
+    }
+
+    /// <summary>Makes the video cover the viewport exactly, so that every mask lies on what it will hide in the export.</summary>
+    private void PlacePlayer(DisplayRect viewport)
+    {
+        var sideways = _picture.Turn % 180 != 0;
+        var video = new Rect(0, 0, sideways ? viewport.Height : viewport.Width, sideways ? viewport.Width : viewport.Height);
+        Player.Width = video.Width / _picture.Width;
+        Player.Height = video.Height / _picture.Height;
+        // The canvas places the corner of the whole picture. Once turned, that corner can belong to the filling.
+        var turn = Player.LayoutTransform;
+        var offset = turn.TransformBounds(new Rect(0, 0, Player.Width, Player.Height)).TopLeft - turn.TransformBounds(video).TopLeft;
+        Canvas.SetLeft(Player, viewport.X + offset.X);
+        Canvas.SetTop(Player, viewport.Y + offset.Y);
+        _screenClip.Rect = new Rect(viewport.X, viewport.Y, viewport.Width, viewport.Height);
     }
 
     private PreviewVisual GetPreview(BlurRegion region)
@@ -752,15 +796,14 @@ public partial class VideoMaskEditor : UserControl
         if (!_mediaOpened || Player.ActualWidth <= 0 || Player.ActualHeight <= 0) return null;
         try
         {
-            // Same coordinate space as LayoutPreview: the brush sees the Player at its stage offset, so clamp
-            // the stage point to the Player's fitted rectangle expressed in Overlay coordinates.
-            var playerOrigin = Player.TranslatePoint(new Point(0, 0), Overlay);
+            // The brush uses stage coordinates, as in LayoutPreview. Stay inside the video at its right and bottom edges.
+            var picture = Viewport;
             var brush = new VisualBrush(Player)
             {
                 ViewboxUnits = BrushMappingMode.Absolute,
                 Viewbox = new Rect(
-                    Math.Clamp(point.X, playerOrigin.X, Math.Max(playerOrigin.X, playerOrigin.X + Player.ActualWidth - 1)),
-                    Math.Clamp(point.Y, playerOrigin.Y, Math.Max(playerOrigin.Y, playerOrigin.Y + Player.ActualHeight - 1)), 1, 1),
+                    Math.Clamp(point.X, picture.X, Math.Max(picture.X, picture.Right - 1)),
+                    Math.Clamp(point.Y, picture.Y, Math.Max(picture.Y, picture.Bottom - 1)), 1, 1),
                 Stretch = Stretch.Fill,
                 AutoLayoutContent = false
             };
@@ -792,15 +835,13 @@ public partial class VideoMaskEditor : UserControl
 
     /// <summary>
     /// Positions a cached preview over the export-aligned region and points its VisualBrush at the matching
-    /// slice of the Player. The Player does <em>not</em> fill the stage: a Uniform MediaElement measures to the
-    /// fitted video (and to 0×0 before MediaOpened) and is centred, so its layout offset changes with every
-    /// stage resize. A VisualBrush of a live element renders it <em>with</em> that offset (the offset belongs to
-    /// the element's own visual node), so an absolute viewbox is expressed in stage/Overlay coordinates — the
-    /// same space the display rect already lives in. Translating into the Player's local space instead was only
-    /// correct while the offset was zero (stage aspect equal to the video's); letterboxed or pillarboxed layouts
-    /// sampled the wrong slice, or nothing (a transparent preview that let the raw video show through).
-    /// Dividing by the stage size with a relative viewbox was wrong too, because the Player's bounding box is
-    /// the fitted video, not the stage.
+    /// slice of the Player. A VisualBrush of a live element renders it <em>with</em> its layout offset and layout
+    /// transform (both belong to the element's own visual node), so an absolute viewbox is expressed in the
+    /// coordinates of the Player's parent. That canvas covers the stage exactly like Overlay, so the viewbox is
+    /// simply the display rect. The Player itself is smaller than the stage or, with filling, larger than the
+    /// viewport (see <see cref="PlacePlayer"/>): translating into its local space, or dividing by its size or the
+    /// stage's with a relative viewbox, samples the wrong slice, or nothing (a transparent preview that lets the
+    /// raw video show through), as soon as the stage and the video differ in shape.
     /// </summary>
     private void LayoutPreview(PreviewVisual preview, BlurRegion region)
     {

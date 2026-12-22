@@ -33,7 +33,7 @@ Export uses NVIDIA’s hardware encoder (NVENC). You’ll need an NVIDIA GPU and
 | **Metadata** | Exports omit source tags such as title, location, and comments, along with chapters. To keep supported metadata, clear **Omit source tags and chapters** in the Export menu or Settings. Trimmed or cut clips never include chapters, because the times would no longer fit. |
 | **Existing files** | If you approve replacing an MP4, BlurEditor finishes encoding before it replaces the file. Cancelling or failing the export preserves the previous copy. |
 
-If Windows can’t play a recording directly, BlurEditor makes a temporary H.264 preview. It does the same where Windows would show a different picture than the export: files with multiple video tracks, `.ts`, `.mts`, `.mpg` and `.wmv` recordings, and some `.avi` and edited MP4 files. Final encoding uses the original footage. For HDR material, check the color in the exported file.
+If Windows can’t play a recording directly, BlurEditor makes a temporary H.264 preview. It does the same where Windows would show a different picture than the export: files with multiple video tracks, mirrored or upside-down videos, `.ts`, `.mts`, `.mpg` and `.wmv` recordings, and some `.avi`, cropped and edited files. Final encoding uses the original footage. For HDR material, check the color in the exported file.
 
 During an export, the taskbar button shows the progress and your PC won’t go to sleep.
 

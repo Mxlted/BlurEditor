@@ -52,8 +52,7 @@ public partial class MainWindow
         UpdatePlayhead(TimeSpan.Zero);
     }
 
-    private void VideoEditor_MediaFailed(object? sender, ExceptionRoutedEventArgs e) =>
-        _ = HandlePreviewFailureAsync(e.ErrorException.ToString());
+    private void VideoEditor_MediaFailed(object? sender, string details) => _ = HandlePreviewFailureAsync(details);
 
     /// <summary>Shared by MediaFailed and the open watchdog: try the compatibility proxy once, then show an inline error.</summary>
     private Task HandlePreviewFailureAsync(string details)
@@ -65,6 +64,7 @@ public partial class MainWindow
             ShowError("Preview could not play this video", "The export backend recognizes the file, but Windows playback and the compatibility preview both failed.", details);
             return Task.CompletedTask;
         }
+        AppLogger.Info($"Converting the video for the preview. {details}");
         return PreparePreviewProxyAsync(_session.Video, _proxyService, _openCancellation);
     }
 
@@ -86,7 +86,7 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             if (_closing || !ReferenceEquals(request, _openCancellation)) return;
             _proxyInProgress = false;
-            VideoEditor.LoadMedia(proxy, TimeSpan.Zero);
+            VideoEditor.LoadCopy(proxy);
             _ = WatchPreviewOpenAsync(token);
         }
         catch (OperationCanceledException) { }
