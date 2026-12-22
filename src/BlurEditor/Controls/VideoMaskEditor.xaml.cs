@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -37,7 +39,10 @@ public partial class VideoMaskEditor : UserControl
         public required int CustomStrength { get; init; }
         public required uint SolidColor { get; init; }
         public Image? PixelImage { get; init; }
-        public RenderTargetBitmap? PixelBitmap { get; set; }
+        /// <summary>Several points of every block, as the player shows them.</summary>
+        public RenderTargetBitmap? PixelPoints { get; set; }
+        /// <summary>Their averages, one pixel for each block.</summary>
+        public WriteableBitmap? PixelBitmap { get; set; }
         public DrawingVisual PixelDrawing { get; } = new();
     }
 
@@ -86,7 +91,7 @@ public partial class VideoMaskEditor : UserControl
     private readonly StageGrab _grab = new();
     /// <summary>A mask outside its time range that was pressed: a click picks it, a drag draws a new mask over it.</summary>
     private BlurRegion? _pressed;
-    private TimeSpan _lastPixelFrame;
+    private TimeSpan _nextPixelFrame;
     private bool _watchingFrames;
     private bool _handlesShown;
 
@@ -864,12 +869,15 @@ public partial class VideoMaskEditor : UserControl
         if (preview.PixelImage is not null)
         {
             var grid = CensorStrength.PixelGrid(pixels.Width, pixels.Height, region.Strength, region.CustomStrength);
-            if (preview.PixelBitmap?.PixelWidth != grid.Width || preview.PixelBitmap.PixelHeight != grid.Height)
+            var points = CensorStrength.PreviewPointsPerBlock(pixels.Width, pixels.Height, grid);
+            if (preview.PixelBitmap?.PixelWidth != grid.Width || preview.PixelBitmap.PixelHeight != grid.Height ||
+                preview.PixelPoints?.PixelWidth != grid.Width * points)
             {
-                preview.PixelBitmap = new RenderTargetBitmap(grid.Width, grid.Height, 96, 96, PixelFormats.Pbgra32);
+                preview.PixelPoints = new RenderTargetBitmap(grid.Width * points, grid.Height * points, 96, 96, PixelFormats.Pbgra32);
+                preview.PixelBitmap = new WriteableBitmap(grid.Width, grid.Height, 96, 96, PixelFormats.Pbgra32, null);
                 preview.PixelImage.Source = preview.PixelBitmap;
                 using (var context = preview.PixelDrawing.RenderOpen())
-                    context.DrawRectangle(preview.Brush, null, new Rect(0, 0, grid.Width, grid.Height));
+                    context.DrawRectangle(preview.Brush, null, new Rect(0, 0, grid.Width * points, grid.Height * points));
                 // Fill new surfaces immediately. Existing surfaces refresh once per preview frame, not per mouse event.
                 RenderPixelPreview(preview);
             }
@@ -904,20 +912,31 @@ public partial class VideoMaskEditor : UserControl
 
     private void RefreshPixelPreviews(object? sender, EventArgs e)
     {
-        if (!_mediaOpened || !IsVisible || e is not RenderingEventArgs frame ||
-            frame.RenderingTime - _lastPixelFrame < TimeSpan.FromMilliseconds(1000d / 30)) return;
-        _lastPixelFrame = frame.RenderingTime;
+        if (!_mediaOpened || !IsVisible || e is not RenderingEventArgs frame || frame.RenderingTime < _nextPixelFrame) return;
+        var started = Stopwatch.GetTimestamp();
         // Refresh even when paused: MediaElement completes seeks asynchronously. Reuse the small bitmaps.
         foreach (var region in _subscribed)
             if (region.Style == CensorStyle.Pixelate && IsActive(region) && _previews.TryGetValue(region.Id, out var preview))
                 RenderPixelPreview(preview);
+        // 30 times a second, but with many or very large masks no more than a third of the time: the window needs the rest.
+        _nextPixelFrame = frame.RenderingTime + TimeSpanExtensions.Max(TimeSpan.FromMilliseconds(1000d / 30), Stopwatch.GetElapsedTime(started) * 3);
     }
 
+    /// <summary>
+    /// Gives every block the average of its picture, as the export does. WPF cannot do that itself: whatever the scaling mode, it draws
+    /// a shrunken video from single points, which looks harsher than the export and flickers.
+    /// </summary>
     private void RenderPixelPreview(PreviewVisual preview)
     {
-        if (!_mediaOpened || preview.PixelBitmap is null) return;
-        preview.PixelBitmap.Clear();
-        preview.PixelBitmap.Render(preview.PixelDrawing);
+        if (!_mediaOpened || preview.PixelPoints is not { } points || preview.PixelBitmap is not { } blocks) return;
+        points.Clear();
+        points.Render(preview.PixelDrawing);
+        var stride = points.PixelWidth * 4;
+        var pixels = ArrayPool<byte>.Shared.Rent(stride * points.PixelHeight);
+        points.CopyPixels(pixels, stride, 0);
+        PixelBlocks.Average(pixels, blocks.PixelWidth, blocks.PixelHeight, points.PixelWidth / blocks.PixelWidth);
+        blocks.WritePixels(new Int32Rect(0, 0, blocks.PixelWidth, blocks.PixelHeight), pixels, blocks.PixelWidth * 4, 0);
+        ArrayPool<byte>.Shared.Return(pixels);
     }
 
     private static OutlineVisual BuildOutline(bool withLabel)

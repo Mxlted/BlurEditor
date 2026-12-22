@@ -19,6 +19,9 @@ public static class CensorStrength
     /// <summary>Ratio between the WPF Gaussian blur radius that looks like a given gblur sigma on screen (empirical).</summary>
     private const double PreviewRadiusPerSigma = 3;
 
+    /// <summary>Drawing this many points takes about 4 ms, which the stage spends 30 times a second for every pixelated mask.</summary>
+    private const double MostPreviewPoints = 200_000;
+
     /// <summary>Blur sigma and pixelate downscale factor for a strength preset (or the custom percentage).</summary>
     public static int Factor(BlurStrength strength, int customStrength) => strength switch
     {
@@ -41,5 +44,17 @@ public static class CensorStrength
     {
         var factor = Factor(strength, customStrength);
         return (Math.Max(1, width / factor), Math.Max(1, height / factor));
+    }
+
+    /// <summary>
+    /// How many points of every block the stage averages, across and down, for a mask of this many pixels. Every pixel of small blocks and
+    /// every second one of larger blocks look like the export: over text they are about one brightness level off, a single point 30 to 50.
+    /// Very large masks get fewer, so that the window stays quick.
+    /// </summary>
+    public static int PreviewPointsPerBlock(int width, int height, (int Width, int Height) grid)
+    {
+        var block = (int)Math.Ceiling(Math.Max((double)width / grid.Width, (double)height / grid.Height));
+        var affordable = (int)Math.Sqrt(MostPreviewPoints / grid.Width / grid.Height);
+        return Math.Clamp(affordable, 1, Math.Min(block, Math.Max(8, (block + 1) / 2)));
     }
 }

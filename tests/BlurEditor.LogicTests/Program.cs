@@ -34,6 +34,8 @@ var tests = new (string Name, Action Run)[]
     ("solid overlays retain color range, bit depth and source timing", ColorAwareSolidFilter),
     ("pixelate tiny region reduces to a single block", PixelateTinyRegionClamps),
     ("pixel grid stays bounded and gets coarser with strength", PixelGridStrength),
+    ("the stage averages every point of a block", BlockAverages),
+    ("the stage draws few enough points for large pixelated masks", PreviewPoints),
     ("blur preview scales with the displayed video", BlurPreviewScale),
     ("solid colors parse and survive undo and duplication", SolidColorEditing),
     ("drawn color survives move recolor duplication and undo", DrawnColorPreserved),
@@ -443,6 +445,44 @@ static void PixelGridStrength()
             True(grid.Width <= previous.Item1 && grid.Height <= previous.Item2);
             previous = grid;
         }
+    }
+}
+
+static void BlockAverages()
+{
+    var random = new Random(5);
+    foreach (var (columns, rows, perBlock) in new[] { (1, 1, 14), (3, 2, 4), (7, 5, 3), (1, 6, 2), (4, 4, 1) })
+    {
+        var points = new byte[columns * rows * perBlock * perBlock * 4 + 100];   // rented arrays are often longer
+        random.NextBytes(points);
+        var pixels = points.ToArray();
+        PixelBlocks.Average(pixels, columns, rows, perBlock);
+        for (var row = 0; row < rows; row++)
+        for (var column = 0; column < columns; column++)
+        for (var channel = 0; channel < 4; channel++)
+        {
+            var sum = 0d;
+            for (var y = 0; y < perBlock; y++)
+            for (var x = 0; x < perBlock; x++)
+                sum += points[((row * perBlock + y) * columns * perBlock + column * perBlock + x) * 4 + channel];
+            True(Math.Abs(sum / perBlock / perBlock - pixels[(row * columns + column) * 4 + channel]) <= .5);
+        }
+    }
+}
+
+static void PreviewPoints()
+{
+    Equal(8, CensorStrength.PreviewPointsPerBlock(320, 160, (40, 20)));      // every pixel of small blocks
+    Equal(14, CensorStrength.PreviewPointsPerBlock(560, 308, (20, 11)));     // every second one of larger blocks
+    Equal(27, CensorStrength.PreviewPointsPerBlock(40, 54, (1, 1)));         // by their real size
+    Equal(2, CensorStrength.PreviewPointsPerBlock(1920, 1080, (240, 135)));  // a large mask
+    Equal(2, CensorStrength.PreviewPointsPerBlock(2, 1, (1, 1)));
+    foreach (var (width, height) in new[] { (10, 10), (1920, 1080), (3840, 2160), (8192, 8192) })
+    foreach (var percent in new[] { 1, 13, 47, 100 })
+    {
+        var grid = CensorStrength.PixelGrid(width, height, BlurStrength.Custom, percent);
+        var points = CensorStrength.PreviewPointsPerBlock(width, height, grid);
+        True(points == 1 || points > 1 && grid.Width * points * grid.Height * points <= 200_000);
     }
 }
 
