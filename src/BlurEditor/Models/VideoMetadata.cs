@@ -29,7 +29,7 @@ public sealed partial record VideoMetadata
     /// <summary>The same with the filling that an encoder adds on the right and at the bottom to complete its last blocks; 0 when unknown.</summary>
     public int FilledWidth { get; init; }
     public int FilledHeight { get; init; }
-    /// <summary>The file wants its edges cut off (MP4 'clap', Matroska PixelCrop). FFmpeg does that, Windows' player does not.</summary>
+    /// <summary>The file wants edges cut off (MP4 'clap', Matroska PixelCrop, or HEVC on the left or top). FFmpeg does that, Windows' player does not.</summary>
     public bool IsCropped { get; init; }
     public int RotationDegrees { get; init; }
     /// <summary>The file asks for a mirrored picture, as some front cameras do.</summary>

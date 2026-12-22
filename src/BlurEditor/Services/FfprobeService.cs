@@ -21,7 +21,7 @@ public sealed class FfprobeService(FfmpegInstallation installation)
         if (exitCode != 0)
             throw new InvalidDataException($"FFprobe could not read this video. {FriendlyProbeError(error)}");
 
-        var metadata = ApplyEditList(ParseMetadata(path, output));
+        var metadata = await FindInnerCropAsync(ApplyEditList(ParseMetadata(path, output)), cancellationToken);
         AppLogger.Info($"Opened video: {metadata.Path}; stream={metadata.VideoStreamIndex}; {metadata.VideoCodec}; {metadata.ResolutionLabel}; {metadata.FrameRateLabel}; rotation={metadata.RotationDegrees}; audio={metadata.AudioLabel}; player offset={metadata.PlayerOffset.TotalMilliseconds:0} ms; needs proxy={metadata.NeedsPreviewProxy}");
         return metadata;
     }
@@ -44,6 +44,33 @@ public sealed class FfprobeService(FfmpegInstallation installation)
             AppLogger.Error("Could not read the MP4 edit list; the preview may be a few frames off", exception);
             return video;
         }
+    }
+
+    /// <summary>
+    /// HEVC can cut off edges inside the stream. On the right and at the bottom that is mostly filling, which the stage can handle (see
+    /// <see cref="PlayerPicture"/>). A cut on the left or at the top moves the whole picture, because Windows' player then starts with the
+    /// first column and row, and the size that it reports is the same either way. FFprobe names the sides once it has decoded a frame,
+    /// since version 6.1. No answer counts as such a cut.
+    /// </summary>
+    private async Task<VideoMetadata> FindInnerCropAsync(VideoMetadata video, CancellationToken cancellationToken)
+    {
+        var isWhole = video.FilledWidth == video.CodedWidth && video.FilledHeight == video.CodedHeight;
+        if (video.VideoCodec != "hevc" || isWhole || video.NeedsPreviewProxy) return video;
+        var (exitCode, output, error) = await FfmpegProcess.RunAsync(installation.FfprobePath, new[]
+        {
+            "-v", "error", "-apply_cropping", "0", "-select_streams", video.VideoStreamIndex.ToString(CultureInfo.InvariantCulture),
+            "-read_intervals", "%+#1", "-show_entries", "frame=crop_left,crop_top", "-of", "default=noprint_wrappers=1", video.Path
+        }, cancellationToken);
+        if (StartsInCorner(output)) return video;
+        AppLogger.Info($"The stream cuts off its left or top edge, or FFprobe cannot tell (exit code {exitCode}): {output.Trim()} {error.Trim()}");
+        return video with { IsCropped = true };
+    }
+
+    /// <summary>Whether FFprobe's <c>crop_left</c> and <c>crop_top</c> lines say that nothing is cut off on these sides.</summary>
+    internal static bool StartsInCorner(string output)
+    {
+        var lines = output.Split('\n', StringSplitOptions.TrimEntries);
+        return lines.Contains("crop_left=0") && lines.Contains("crop_top=0");
     }
 
     /// <summary>

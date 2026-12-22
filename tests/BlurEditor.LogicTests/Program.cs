@@ -76,6 +76,7 @@ var tests = new (string Name, Action Run)[]
     ("rotation variants swap dimensions and invert SAR", RotationVariants),
     ("turned, mirrored and cropped files are recognized", ProbePictureShape),
     ("the stage makes up for sideways pictures and filling", PlayerPictures),
+    ("streams that cut off their left or top edge are recognized", InnerCrop),
     ("pixel mapping edge cases", PixelMappingEdges),
     ("overlay keeps the source pixel format", OverlayKeepsPixelFormat),
     ("timed mask enable runs before the trim chain", TimedMaskRunsBeforeTrim),
@@ -1203,6 +1204,15 @@ static void PlayerPictures()
     True(PlayerPicture.Find(Metadata(1216, 688) with { FilledWidth = 1280, FilledHeight = 720 }, 1280, 720) is null);
     // The size of a square picture does not show whether it was turned.
     True((Metadata(1080, 1080) with { RotationDegrees = -90 }).NeedsPreviewProxy);
+}
+
+static void InnerCrop()
+{
+    True(FfprobeService.StartsInCorner("crop_top=0\r\ncrop_left=0\r\n"));
+    False(FfprobeService.StartsInCorner("crop_top=32\r\ncrop_left=0\r\n"));
+    False(FfprobeService.StartsInCorner("crop_top=0\r\ncrop_left=16\r\n"));
+    False(FfprobeService.StartsInCorner(string.Empty));   // FFprobe before 6.1, or a frame that cannot be decoded
+    True((Metadata() with { IsCropped = true }).NeedsPreviewProxy);
 }
 
 static void PixelMappingEdges()
